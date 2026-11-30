@@ -1,0 +1,11 @@
+# Governance record of gpt-5.6-terra, from intake request #37. Owned by model risk (CODEOWNERS): changed
+# only by a reviewed pull request. The requester can't approve it (check separation-of-duties).
+tier: 3
+tier_record: TR-2020-01
+aiia: AIIA-2026-08
+affects_people: false
+sponsor: '@dreadnaught07'
+intake_issue: 37
+requested_by: anooppc07
+lifecycle:
+  state: onboarded
