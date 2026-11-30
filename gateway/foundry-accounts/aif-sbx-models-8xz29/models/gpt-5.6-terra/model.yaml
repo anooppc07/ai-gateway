@@ -13,7 +13,7 @@ model:
 deployment:
   name: gpt-5.6-terra
   sku: GlobalStandard
-  capacity: 50
+  capacity: 40
   version_upgrade: NoAutoUpgrade
   existing: false
 guardrail: Microsoft.DefaultV2
