@@ -8,5 +8,21 @@ sponsor: Platform team
 intake_issue: 46
 requested_by: anooppc07
 lifecycle:
-  state: onboarded
+  state: validated
+  evaluation:
+    verdict: pass
+    pack: gateway/model-evals/text-embedding-3-small.yaml v1
+    dataset_sha256: 9616d80de3f4a79d446bbec5fe3642eaa01083dccdffda39ef4b74160dbedb4c
+    queries: 12
+    judge: null
+    judge_version: null
+    run: https://github.com/anooppc07/ai-gateway/actions/runs/47292977843
+    record: dev/evaluations/text-embedding-3-small/20261204T075451Z-run47292977843.json
+    at: '2026-12-04T07:54:51+00:00'
+  rollback_target: null
+  monitoring:
+    baseline_record: dev/evaluations/text-embedding-3-small/20261204T075451Z-run47292977843.json
+    pack: gateway/model-evals/text-embedding-3-small.yaml v1
+    recheck: scheduled re-evaluation with the same pack, compared with baseline_record;
+      a drop beyond the pack's margin opens an issue
 source: platform
