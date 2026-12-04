@@ -172,8 +172,8 @@ resource "azurerm_api_management_product" "models" {
 
   lifecycle {
     precondition {
-      condition     = length(local.catalog) <= 1000
-      error_message = "The model catalog (product description) is ${length(local.catalog)} characters; APIM allows at most 1,000. Shorten the catalog rows in locals.tf."
+      condition     = length(local.product_description) <= 1000
+      error_message = "The product description is ${length(local.product_description)} characters; APIM allows at most 1,000. The catalog itself belongs in the Model catalog API (no length limit)."
     }
   }
 }
