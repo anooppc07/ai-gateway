@@ -5,14 +5,16 @@ the pull request that the approvers review. The pull request review is the appro
   intake.py render <out_dir>      reads ISSUE_BODY, ISSUE_NUMBER, REQUESTER; writes model.yaml and docs.md, tests.yaml
                                   (AI platform owns them) and governance.yaml (model risk owns it) into
                                   <out_dir>/<hosting account>/models/<model>/ and prints that folder
-  intake.py pack <out_file>       reads ISSUE_BODY, ISSUE_NUMBER; when the request names the model it replaces, writes
-                                  the evaluation pack from the template of the model type (else prints why not)
+  intake.py pack <out_file>       reads ISSUE_BODY, ISSUE_NUMBER; writes the evaluation pack: the template of the model
+                                  type (gateway/model-evals/profiles.yaml), the evaluators chosen or the type's default,
+                                  the safety evaluators, the baseline and the pinned judge version
   intake.py summary               reads ISSUE_BODY, ISSUE_NUMBER, REQUESTER; prints the pull request description: a
                                   plain-language summary for approvers who don't read YAML
 
 The issue form is .github/ISSUE_TEMPLATE/model-onboarding.yml. GitHub renders each field as "### <label>" followed by
 the value ("_No response_" when empty).
 """
+import datetime
 import glob
 import json
 import os
@@ -30,6 +32,9 @@ LABELS = {  # issue form label -> field
     "AICOE tier record ID": "tier_record", "AI Impact Assessment (AIIA) reference": "aiia",
     "Does the use case affect people (decisions about individuals)?": "affects_people",
     "Replaces model (optional)": "replaces",
+    "Evaluation": "evaluation",
+    'Evaluators (chat models, with "Choose evaluators" only)': "evaluators",
+    "Provider retirement date of this version (connected endpoints only)": "provider_retirement",
     "Embedding dimensions (embedding models only)": "embedding_dimensions",
     "Model source": "source",
     "Hosting (connected and trained models)": "hosting",
@@ -54,7 +59,8 @@ LABELS = {  # issue form label -> field
 CONNECTED_FIELDS = ["endpoint_url", "provider_model", "endpoint_auth", "data_location", "dpa_reference"]
 TRAINED_FIELDS = ["base_model", "lineage", "evaluation_record", "model_card", "dataset_uri", "dataset_version",
                   "dataset_sha256"]
-OPTIONAL = ({"replaces", "embedding_dimensions", "source", "hosting", "key_secret", "deployment_name"}
+OPTIONAL = ({"replaces", "embedding_dimensions", "source", "hosting", "key_secret", "deployment_name", "evaluation",
+             "evaluators", "provider_retirement"}
             | set(CONNECTED_FIELDS) | set(TRAINED_FIELDS))
 CATALOG, CONNECTED, TRAINED = ("Platform-provided (Foundry catalog)", "Third-party provider (connected)",
                                "Trained or fine-tuned by a team")
@@ -74,6 +80,10 @@ KEY_VAULT = "API key held in Key Vault"
 KV_SECRET_RE = re.compile(r"^https://[a-z0-9-]{3,24}\.vault\.azure\.net/secrets/[A-Za-z0-9-]{1,127}(/[0-9a-f]{32})?/?$")
 SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 PLACEHOLDERS = {"_No response_", "_no response_"}
+PROFILES_FILE = os.path.join(ROOT, "gateway", "model-evals", "profiles.yaml")
+CHOOSE = "Choose evaluators (below)"
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+NOTICE_DAYS = 120   # the provider names a replacement 90-120 days before retirement; the platform starts then
 TEMPLATES = os.path.join(ROOT, "gateway", "model-evals", "templates")
 PROFILES = {"general-purpose": "openai", "reasoning": "openai", "embedding": "embeddings"}   # profile -> gateway api
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,62}$")
@@ -102,6 +112,45 @@ def parse(body):
 
 def label_of(key):
     return next(lbl for lbl, k in LABELS.items() if k == key)
+
+
+def eval_profiles():
+    with open(PROFILES_FILE, encoding="utf-8") as fh:
+        return yaml.safe_load(fh) or {}
+
+
+def chosen_evaluators(fields):
+    """The evaluators ticked on the form ("- [X] Relevance (...)"), as Foundry built-in names; unknown ticks are
+    returned under None so check() can name them."""
+    choosable = eval_profiles().get("choosable") or {}
+    out = []
+    for line in (fields.get("evaluators") or "").splitlines():
+        m = re.match(r"^\s*-\s*\[[xX]\]\s*(.+?)\s*(\(.*\))?\s*$", line)
+        if m:
+            out.append(choosable.get(m.group(1).strip()))
+    return out
+
+
+def lifecycle_state(name):
+    found = glob.glob(os.path.join(ACCOUNTS, "*", "models", name, "governance.yaml"))
+    if not found:
+        return None
+    with open(found[0], encoding="utf-8") as fh:
+        return ((yaml.safe_load(fh) or {}).get("lifecycle") or {}).get("state")
+
+
+def baseline_of(fields):
+    """The model the candidate is compared with: the one it replaces, else its type's reference model (when that is in
+    use), else none: the first model of a type, judged on fixed thresholds."""
+    rep = fields.get("replaces", "").lower()
+    if rep:
+        return rep
+    ref = ((eval_profiles().get("profiles") or {}).get(fields.get("profile")) or {}).get("reference_model")
+    return ref if ref and lifecycle_state(ref) in ("validated", "retiring") else None
+
+
+def is_preview(text):
+    return "preview" in (text or "").lower()
 
 
 def source_errors(fields):
@@ -158,7 +207,20 @@ def source_errors(fields):
                           "(https://<vault>.vault.azure.net/secrets/<name>).")
         if auth != KEY_VAULT and fields.get("key_secret"):
             errors.append("**Key Vault secret** is only for API-key authentication.")
-    elif fields.get("endpoint_url") or fields.get("provider_model"):
+        retire = fields.get("provider_retirement", "")
+        if not retire:
+            errors.append(f"**{label_of('provider_retirement')}** is empty: the platform plans retirement from it.")
+        elif not DATE_RE.match(retire):
+            errors.append(f"**Provider retirement date** `{retire}`: a date, YYYY-MM-DD.")
+        else:
+            try:
+                left = (datetime.date.fromisoformat(retire) - datetime.date.today()).days
+                if left <= NOTICE_DAYS:
+                    errors.append(f"**Provider retirement date** {retire} is {left} days away: a version within "
+                                  f"{NOTICE_DAYS} days of retirement isn't onboarded. Ask for its successor.")
+            except ValueError:
+                errors.append(f"**Provider retirement date** `{retire}` isn't a valid date.")
+    elif fields.get("endpoint_url") or fields.get("provider_model") or fields.get("provider_retirement"):
         errors.append("The **connected endpoints only** section is filled in, but the hosting isn't a connected endpoint.")
     return errors
 
@@ -184,6 +246,11 @@ def check(fields):
     version = fields.get("model_version", "")
     if version and (version.lower() == "latest" or not VERSION_RE.match(version)):
         errors.append(f"**Model version** `{version}` must be an exact version (for example 2026-03-17), not latest.")
+    # Generally available versions only: the provider can upgrade or withdraw a preview with short notice.
+    previews = [label_of(k) for k in ("model_name", "model_version", "provider_model") if is_preview(fields.get(k))]
+    if previews:
+        errors.append(f"**Preview versions aren't onboarded** ({', '.join(previews)}): only generally available "
+                      "versions, because the provider can upgrade or withdraw a preview with short notice.")
     if fields.get("profile") and fields["profile"] not in PROFILES:
         errors.append(f"**Model type** `{fields['profile']}` isn't supported yet.")
     dims = fields.get("embedding_dimensions", "")
@@ -217,6 +284,22 @@ def check(fields):
                 state = ((yaml.safe_load(fh) or {}).get("lifecycle") or {}).get("state")
             if state not in ("validated", "retiring"):
                 errors.append(f"**Replaces model** `{rep}` is '{state}': only a model in use (validated) can be replaced.")
+            with open(os.path.join(os.path.dirname(gov_file[0]), "model.yaml"), encoding="utf-8") as fh:
+                rep_profile = (yaml.safe_load(fh) or {}).get("profile")
+            if (rep_profile == "embedding") != (fields.get("profile") == "embedding"):
+                errors.append(f"**Replaces model** `{rep}` is a {rep_profile} model: a model replaces one of the same kind.")
+    choice = fields.get("evaluation", "")
+    picked = chosen_evaluators(fields)
+    if None in picked:
+        errors.append("**Evaluators**: an option isn't recognised; tick only the listed evaluators.")
+    if choice == CHOOSE:
+        if fields.get("profile") == "embedding":
+            errors.append("**Evaluation**: embedding models get the embedding checks; choose the default evaluation.")
+        elif not [e for e in picked if e]:
+            errors.append("**Evaluation** is \"Choose evaluators\", but no evaluator is ticked.")
+    elif [e for e in picked if e]:
+        errors.append("**Evaluators** are ticked, but **Evaluation** is the default: choose \"Choose evaluators\" or "
+                      "untick them.")
     account = hosting_account()
     if not account:
         errors.append("No single hosting account for the dev stage was found (platform setup).")
@@ -291,7 +374,8 @@ def render(fields, issue, out_dir, requester):
     if hosting in CONNECTED_HOSTING:
         # Data leaves the platform's Azure boundary: model risk approves where it is processed and under what agreement.
         governance["connected"] = {"provider": CONNECTED_HOSTING[hosting], "endpoint": fields["endpoint_url"].rstrip("/"),
-                                   "data_location": fields["data_location"], "agreement": fields["dpa_reference"]}
+                                   "data_location": fields["data_location"], "agreement": fields["dpa_reference"],
+                                   "provider_retirement": fields["provider_retirement"]}
     if trained:
         # Evidence from the training platform. The dataset is referenced, never copied: the platform checks its
         # version and hash before each evaluation run, and a mismatch stops the run.
@@ -327,28 +411,64 @@ def render(fields, issue, out_dir, requester):
     return folder
 
 
-def pack(fields, issue, out_file):
-    """The evaluation pack from the template of the model type, when the request names the model it replaces. Writes
-    nothing (and prints why) when there's no model to compare with or no template for the type yet."""
+def judge_pin():
+    """The judge model and its deployed version, pinned in the pack."""
+    judge = (eval_profiles().get("judge") or {}).get("model")
+    found = glob.glob(os.path.join(ACCOUNTS, "*", "models", judge or "-", "model.yaml"))
+    if not judge or not found:
+        sys.exit(f"The judge model ({judge}) in gateway/model-evals/profiles.yaml isn't on the platform.")
+    with open(found[0], encoding="utf-8") as fh:
+        return judge, str((yaml.safe_load(fh) or {})["model"]["version"])
+
+
+def build_pack(fields):
+    """The evaluation pack as a dict, and how it was chosen. Every request gets one."""
     r = check(fields)
-    rep = fields.get("replaces", "").lower()
-    if not rep:
-        print("no pack: the request names no model it replaces")
-        return
-    tmpl = os.path.join(TEMPLATES, f"{fields['profile']}.yaml")
+    profile = fields["profile"]
+    prof = (eval_profiles().get("profiles") or {}).get(profile) or {}
+    tmpl = os.path.join(TEMPLATES, f"{prof.get('template', profile)}.yaml")
     if not os.path.exists(tmpl):
-        print(f"no pack: no evaluation template for model type {fields['profile']} yet")
-        return
+        sys.exit(f"No evaluation template for model type {profile}.")
+    base = baseline_of(fields)
     with open(tmpl, encoding="utf-8") as fh:
-        text = fh.read()
-    lines = text.splitlines(keepends=True)
-    while lines and lines[0].startswith("#"):   # the template's own header
-        lines.pop(0)
-    body = "".join(lines).replace("{candidate}", r["model"]).replace("{baseline}", rep)
+        text = (fh.read().replace("{candidate}", r["model"]).replace("{baseline}", base or "null")
+                .replace("{dimensions}", fields.get("embedding_dimensions") or "null"))
+    pk = yaml.safe_load(text)
+    selection = "default evaluation for the model type"
+    if pk.get("kind") != "embedding":
+        judge, version = judge_pin()
+        pk["judge_model"], pk["judge_version"] = judge, version
+        if fields.get("evaluation") == CHOOSE:
+            floors = pk.get("evaluators") or {}
+            pk["evaluators"] = {e: floors.get(e, {"floor": 0.80}) for e in chosen_evaluators(fields) if e}
+            selection = "evaluators chosen by the requester"
+        # Safety evaluators always run, whatever was chosen, and every answer must pass them.
+        safety = eval_profiles().get("safety") or []
+        hard = list(pk.get("hard_stops") or [])
+        for e in safety + [e for e in ("protected_material", "indirect_attack") if e in pk["evaluators"]]:
+            pk["evaluators"][e] = {"floor": 1.0}
+            if e not in hard:
+                hard.append(e)
+        pk["hard_stops"] = hard
+    pk["selection"] = selection
+    # Why this baseline: the model replaced (validation records it as replaced, and it is the rollback target), or the
+    # type's reference model (a comparison only).
+    pk["baseline_role"] = ("replaced" if fields.get("replaces") else "reference") if base else None
+    return pk, base, selection
+
+
+def pack(fields, issue, out_file):
+    """The evaluation pack: every request gets one. Model risk approves it in the onboarding pull request."""
+    r = check(fields)
+    pk, base, selection = build_pack(fields)
+    against = (f"against {base}" + (", the model it would replace" if fields.get("replaces") else ", the reference model of its type")
+               if base else "against fixed thresholds (the first model of its type)")
     with open(out_file, "w", encoding="utf-8") as fh:
-        fh.write(f"# Platform evaluation pack: {r['model']} against {rep}, the model it would replace. Written from the\n"
-                 f"# {fields['profile']} template by intake #{issue}; model risk approves it in the onboarding pull request.\n"
-                 "# A change to it is a new pack version (bump pack_version), approved by model risk.\n" + body)
+        fh.write(f"# Platform evaluation pack: {r['model']} {against}. Written by intake #{issue} from the\n"
+                 f"# {fields['profile']} template ({selection}); model risk approves it in the onboarding pull request.\n"
+                 "# A change to it is a new pack version (bump pack_version), approved by model risk. The dataset is frozen:\n"
+                 "# the evaluation record holds its SHA-256, and judge_version pins the judge.\n"
+                 + yaml.safe_dump(pk, sort_keys=False, width=120))
     print(out_file)
 
 
@@ -418,16 +538,18 @@ def source_line(fields):
 
 
 def evaluation_line(fields, r):
-    rep = fields.get("replaces", "").lower()
-    if not rep:
-        return ("no model to compare with (a new capability): the platform team writes its evaluation pack before "
-                "it is evaluated.")
-    if not os.path.exists(os.path.join(TEMPLATES, f"{fields['profile']}.yaml")):
-        return (f"against **{rep}**, but there's no evaluation template for {fields['profile']} models yet: the "
-                "platform team writes its pack.")
-    return (f"against **{rep}**, the model it would replace, with the {fields['profile']} pack in "
-            f"`gateway/model-evals/{r['model']}.yaml` (in this pull request: approving it approves the criteria). "
-            "The evaluation starts by itself once the model is deployed; a pass opens the validation pull request.")
+    pk, base, selection = build_pack(fields)
+    if pk.get("kind") == "embedding":
+        what = (f"embedding checks: {pk.get('expect_dimensions')}-dimension vectors, recall@{pk['recall']['k']} on a "
+                "frozen retrieval set, and latency")
+    else:
+        what = (f"{selection}: {', '.join(sorted(pk['evaluators']))} (safety evaluators always; every answer must pass "
+                f"them), scored by judge `{pk['judge_model']}` version {pk['judge_version']}")
+    against = (f"against **{base}**" + (" (the model it would replace)" if fields.get("replaces") else " (the reference model of its type)")
+               if base else "against **fixed thresholds** (the first model of its type)")
+    return (f"{against}, with {what}. The pack is `gateway/model-evals/{r['model']}.yaml` in this pull request: "
+            "approving it approves the criteria. The evaluation starts once the model is deployed; a pass opens the "
+            "validation pull request with the evidence.")
 
 
 def one_line(text):

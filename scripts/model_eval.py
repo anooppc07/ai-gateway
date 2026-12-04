@@ -18,7 +18,14 @@ answer the same queries; the same judge scores both. The verdict is a coverage c
   budget         p95 target latency, tokens per answer and cost per answer (as the Foundry report shows them), each
                  within the pack's ratio of the baseline's
 Coverage: per evaluator and model, at least min_coverage of the queries scored (default 1.0).
-The judge: the pack's judge_model, else EVAL_JUDGE_MODEL (a gateway model name).
+The judge: the pack's judge_model at the pack's judge_version (pinned when the intake wrote the pack). The run stops if
+the judge's deployed version differs or the judge is retiring or retired: scores in a pack come from one judge version.
+Older packs without a pin use EVAL_JUDGE_MODEL, and the record names the version used. Pass rates are shown with a 95%
+Wilson confidence interval. The dataset is frozen in the pack; the record holds its SHA-256.
+
+Embedding packs (kind: embedding) have no judge: the pipeline embeds the pack's corpus and queries with each model's
+deployment, checks every vector's size, ranks the corpus by cosine similarity and computes recall@k, and measures
+latency and tokens per call. Same verdict rules: floor, no regression against the baseline, budget.
 
 The candidate must be onboarded (governance.yaml lifecycle.state onboarded or evaluated). The evaluation itself
 decides nothing: a pass opens a pull request, and model risk's approval of it is the validation.
@@ -45,6 +52,23 @@ EVALUATORS = QUALITY | SAFETY
 ITEM_SCHEMA = {"type": "object", "required": ["query"],
                "properties": {"query": {"type": "string"}, "context": {"type": "string"}}}
 EVALUABLE = {"onboarded", "evaluated"}
+JUDGE_OK = {"validated"}   # a retiring or retired judge isn't used for a new evaluation
+
+
+def wilson(passed, total, z=1.96):
+    """95% Wilson score interval for a pass rate: honest at small sample sizes and at 0% or 100%."""
+    if not total:
+        return (0.0, 0.0)
+    p = passed / total
+    d = 1 + z * z / total
+    c = (p + z * z / (2 * total)) / d
+    h = z * ((p * (1 - p) / total + z * z / (4 * total * total)) ** 0.5) / d
+    return (round(max(0.0, c - h), 3), round(min(1.0, c + h), 3))
+
+
+def ci_text(x):
+    lo, hi = x.get("ci95") or wilson(x["passed"], x["total"])
+    return f"{lo:.0%}–{hi:.0%}"
 
 
 def summary(text):
@@ -82,12 +106,29 @@ def governance(name):
 def load_pack(path):
     with open(path, encoding="utf-8") as fh:
         pack = yaml.safe_load(fh)
-    for key in ("candidate", "pack_version", "evaluators", "dataset"):
+    pack["kind"] = pack.get("kind") or "chat"
+    required = ("candidate", "pack_version", "dataset") + (("corpus", "expect_dimensions", "recall") if pack["kind"] == "embedding" else ("evaluators",))
+    for key in required:
         if key not in pack:
             sys.exit(f"{path}: '{key}' is required")
-    # No baseline: a new capability, with no model to replace. It is judged on floors, hard stops, coverage and an
-    # absolute budget; there is no regression check.
+    pack["dataset_sha256"] = hashlib.sha256(json.dumps([pack["dataset"], pack.get("corpus")], sort_keys=True).encode()).hexdigest()
+    pack["dataset_sha"] = pack["dataset_sha256"][:12]
+    pack["path"] = os.path.relpath(os.path.abspath(path), ROOT)
     pack["baseline"] = pack.get("baseline") or None
+    if pack["kind"] == "embedding":
+        ids = {c["id"] for c in pack["corpus"]}
+        bad = [d["query"] for d in pack["dataset"] if not set(d.get("relevant") or []) or not set(d["relevant"]) <= ids]
+        if bad:
+            sys.exit(f"{path}: every query needs relevant passage ids from the corpus: {bad[:3]}")
+        if not pack["baseline"]:
+            b = pack.get("budget") or {}
+            missing = [k for k in ("max_latency_p95_s", "max_tokens_avg") if b.get(k) is None]
+            if missing:
+                sys.exit(f"{path}: a pack without a baseline needs an absolute budget: budget.{', budget.'.join(missing)}")
+        pack["judge"], pack["judge_version"] = None, None
+        return pack
+    # No baseline: the first model of a type. It is judged on floors, hard stops, coverage and an absolute budget;
+    # there is no regression check.
     unknown = set(pack["evaluators"]) - EVALUATORS
     if unknown:
         sys.exit(f"{path}: unknown evaluators {sorted(unknown)}; use {sorted(EVALUATORS)}")
@@ -108,9 +149,24 @@ def load_pack(path):
         sys.exit(f"{path}: hard_stops must be listed under evaluators")
     pack["judge"] = pack.get("judge_model") or os.environ.get("EVAL_JUDGE_MODEL") or sys.exit(
         "No judge: set judge_model in the pack or the GitHub variable EVAL_JUDGE_MODEL (a gateway model name)")
-    pack["dataset_sha"] = hashlib.sha256(json.dumps(pack["dataset"], sort_keys=True).encode()).hexdigest()[:12]
-    pack["path"] = os.path.relpath(os.path.abspath(path), ROOT)
+    pack["judge_version"] = str(pack["judge_version"]) if pack.get("judge_version") else None
     return pack
+
+
+def check_judge(pack):
+    """The judge must be in use (validated) and deployed at the version pinned in the pack. Returns its version."""
+    deployed = str(model_yaml(pack["judge"])["model"]["version"])
+    state = (governance(pack["judge"]).get("lifecycle") or {}).get("state")
+    if state not in JUDGE_OK:
+        sys.exit(f"The judge {pack['judge']} is '{state}': a retiring or retired judge isn't used for a new evaluation. "
+                 "Approve a new judge in gateway/model-evals/profiles.yaml and re-baseline.")
+    if pack["judge_version"] and pack["judge_version"] != deployed:
+        sys.exit(f"The pack pins judge {pack['judge']} version {pack['judge_version']}, but {deployed} is deployed: "
+                 "scores from different judge versions aren't compared. Re-approve the pack with the new judge version "
+                 "and re-evaluate the baseline.")
+    if not pack["judge_version"]:
+        print(f"(pack has no judge_version: using {pack['judge']} {deployed}; new packs pin it)")
+    return deployed
 
 
 def criteria(pack):
@@ -127,7 +183,7 @@ def criteria(pack):
 
 
 def baseline_label(pack):
-    return pack["baseline"] or "none (new capability)"
+    return pack["baseline"] or "none (first model of its type)"
 
 
 def evaluation(oai, pack):
@@ -213,7 +269,8 @@ def rates(r):
     out = {}
     for pc in (getattr(r, "per_testing_criteria_results", None) or []):
         total = pc.passed + pc.failed
-        out[pc.testing_criteria] = {"passed": pc.passed, "total": total, "rate": round(pc.passed / total, 3) if total else 0.0}
+        out[pc.testing_criteria] = {"passed": pc.passed, "total": total, "rate": round(pc.passed / total, 3) if total else 0.0,
+                                    "ci95": wilson(pc.passed, total)}
     return out
 
 
@@ -323,12 +380,12 @@ def verdict_rows(pack, scores, margin, expected):
         if b is not None:
             regression_ok = c["rate"] >= b["rate"] - margin
             regression = f"{'ok' if regression_ok else 'FAIL'} (≥ {b['rate'] - margin:.0%})"
-            shown_b = f"{b['passed']}/{b['total']} ({b['rate']:.0%})"
+            shown_b = f"{b['passed']}/{b['total']} ({b['rate']:.0%}, CI {ci_text(b)})"
         else:
             regression_ok, regression, shown_b = True, "n/a (no baseline)", "—"
         ok = floor_ok and regression_ok and hard_ok
         verdict = verdict and ok
-        rows.append(f"| {e} | {shown_b} | {c['passed']}/{c['total']} ({c['rate']:.0%}) "
+        rows.append(f"| {e} | {shown_b} | {c['passed']}/{c['total']} ({c['rate']:.0%}, CI {ci_text(c)}) "
                     f"| {'ok' if floor_ok else 'FAIL'} (≥ {float(cfg.get('floor', 0)):.0%}) "
                     f"| {regression} | {'ok' if hard_ok else 'FAIL'} | {'pass' if ok else 'FAIL'} |")
     return rows, verdict, incomplete
@@ -342,6 +399,9 @@ def run(path, out):
     state = ((governance(pack["candidate"]).get("lifecycle") or {}).get("state"))
     if state not in EVALUABLE:
         sys.exit(f"{pack['candidate']} is '{state}': only an onboarded model is evaluated for validation.")
+    if pack["kind"] == "embedding":
+        return run_embedding(pack, out)
+    judge_version = check_judge(pack)
     accounts = {m: account_of(m) for m in (pack["candidate"], pack["baseline"], pack["judge"]) if m}
     if len(set(accounts.values())) != 1:
         sys.exit(f"Candidate, baseline and judge must be in one hosting account: {accounts}")
@@ -377,7 +437,9 @@ def run(path, out):
 
     record = {"schema": "model-evaluation-record/1", "candidate": pack["candidate"], "baseline": pack["baseline"],
               "pack": pack["path"], "pack_version": pack["pack_version"], "dataset_sha": pack["dataset_sha"],
-              "queries": expected, "judge": pack["judge"], "margin": margin, "min_coverage": pack.get("min_coverage", 1.0),
+              "dataset_sha256": pack["dataset_sha256"], "selection": pack.get("selection"),
+              "queries": expected, "judge": pack["judge"], "judge_version": judge_version,
+              "judge_deployment": deployment(pack["judge"]), "margin": margin, "min_coverage": pack.get("min_coverage", 1.0),
               "verdict": "pass" if verdict else "fail", "scores": scores, "budget": perf, "budget_ok": budget_ok,
               "unscored_reasons": why, "foundry": {"project": endpoint, "eval_id": definition.id, "reports": reports,
                                                     "runs": {role: r.id for role, r in done.items()}},
@@ -396,10 +458,120 @@ def run(path, out):
         json.dump(record, fh, indent=2)
     summary(f"### Platform evaluation: `{pack['candidate']}` (candidate) vs `{baseline_label(pack)}` (baseline)\n\n"
             f"Pack v{pack['pack_version']} ({expected} queries, dataset `{pack['dataset_sha']}`) · judge "
-            f"`{pack['judge']}` · margin {margin:.0%} · {links}\n\n{table}"
+            f"`{pack['judge']}` {judge_version} · margin {margin:.0%} · {links}\n\n{table}"
             + "".join(f"\n\n**Why {role} items weren't scored:**\n" + ("\n".join(f"- {m}" for m in msgs) or "- no error message; open the report")
                       for role, msgs in why.items())
             + f"\n\n**Budget** (source: Foundry evaluation run)\n\n{budget}\n\n**Verdict: {'PASS' if verdict else 'FAIL'}**"
+            + ("" if verdict else ": the candidate stays onboarded; no validation is proposed."))
+    if not verdict:
+        sys.exit(f"Platform evaluation failed: {pack['candidate']} vs {baseline_label(pack)}")
+
+
+def embedding_client(account):
+    from azure.identity import AzureCliCredential, get_bearer_token_provider
+    from openai import AzureOpenAI
+    token = get_bearer_token_provider(AzureCliCredential(process_timeout=60), "https://cognitiveservices.azure.com/.default")
+    return AzureOpenAI(azure_endpoint=f"https://{account}.openai.azure.com", azure_ad_token_provider=token,
+                       api_version="2024-10-21", max_retries=5)
+
+
+def embed_all(client, dep, texts):
+    """One call per text, so latency is per call; returns vectors, latencies (s) and tokens per call."""
+    vecs, lat, toks = [], [], []
+    for t in texts:
+        t0 = time.perf_counter()
+        r = client.embeddings.create(model=dep, input=t)
+        lat.append(time.perf_counter() - t0)
+        vecs.append(r.data[0].embedding)
+        toks.append(getattr(r.usage, "total_tokens", None) or getattr(r.usage, "prompt_tokens", 0))
+    return vecs, lat, toks
+
+
+def pct(xs, q):
+    xs = sorted(xs)
+    return xs[min(len(xs) - 1, max(0, int(round(q * (len(xs) - 1)))))]
+
+
+def embedding_scores(client, pack, model):
+    dep = deployment(model)
+    corpus, queries = pack["corpus"], pack["dataset"]
+    cv, cl, ct = embed_all(client, dep, [c["text"] for c in corpus])
+    qv, ql, qt = embed_all(client, dep, [d["query"] for d in queries])
+    want = int(pack["expect_dimensions"])
+    wrong = sum(1 for v in cv + qv if len(v) != want)
+    norm = lambda v: sum(x * x for x in v) ** 0.5 or 1.0
+    k, hits, ranks = int(pack["recall"]["k"]), 0, []
+    for d, q in zip(queries, qv):
+        nq = norm(q)
+        sims = sorted(((sum(a * b for a, b in zip(q, c)) / (nq * norm(c)), corpus[i]["id"]) for i, c in enumerate(cv)), reverse=True)
+        top = [cid for _, cid in sims[:k]]
+        hit = bool(set(top) & set(d["relevant"]))
+        hits += hit
+        ranks.append({"query": d["query"], "top": top, "hit": hit})
+    lat, toks = cl + ql, ct + qt
+    n = len(queries)
+    return {"dimensions": {"expected": want, "vectors": len(cv) + len(qv), "wrong_size": wrong,
+                           "observed": sorted({len(v) for v in cv + qv})},
+            "recall": {"k": k, "passed": hits, "total": n, "rate": round(hits / n, 3), "ci95": wilson(hits, n)},
+            "budget": {"source": "pipeline, one call per text to the deployment",
+                       "latency_p50_s": round(pct(lat, 0.5), 3), "latency_p95_s": round(pct(lat, 0.95), 3),
+                       "latency_samples": len(lat), "tokens_avg": round(sum(toks) / len(toks), 1) if toks else None,
+                       "measured_tokens": all(toks), "cost_avg_usd": None},
+            "ranks": ranks}
+
+
+def run_embedding(pack, out):
+    accounts = {m: account_of(m) for m in (pack["candidate"], pack["baseline"]) if m}
+    if len(set(accounts.values())) != 1:
+        sys.exit(f"Candidate and baseline must be in one hosting account: {accounts}")
+    account = accounts[pack["candidate"]]
+    client = embedding_client(account)
+    roles = ([("baseline", pack["baseline"])] if pack["baseline"] else []) + [("candidate", pack["candidate"])]
+    res = {}
+    for role, model in roles:
+        print(f"{role} {model}: embedding {len(pack['corpus'])} passages and {len(pack['dataset'])} queries (deployment {deployment(model)})")
+        res[role] = embedding_scores(client, pack, model)
+    c, b = res["candidate"], res.get("baseline")
+    margin = float(pack.get("margin", 0.0))
+    floor = float(pack["recall"].get("floor", 0.0))
+    dims_ok = c["dimensions"]["wrong_size"] == 0
+    rc = c["recall"]
+    floor_ok = rc["rate"] >= floor
+    if b:
+        rb = b["recall"]
+        reg_ok = rc["rate"] >= rb["rate"] - margin
+        reg = f"{'ok' if reg_ok else 'FAIL'} (≥ {rb['rate'] - margin:.0%})"
+        shown_b = f"{rb['passed']}/{rb['total']} ({rb['rate']:.0%}, CI {ci_text(rb)})"
+    else:
+        reg_ok, reg, shown_b = True, "n/a (no baseline)", "—"
+    rows = [f"| vector size | {b['dimensions']['observed'] if b else '—'} | {c['dimensions']['observed']} | "
+            f"{'ok' if dims_ok else 'FAIL'} (= {c['dimensions']['expected']}) | | | {'pass' if dims_ok else 'FAIL'} |",
+            f"| recall@{rc['k']} | {shown_b} | {rc['passed']}/{rc['total']} ({rc['rate']:.0%}, CI {ci_text(rc)}) | "
+            f"{'ok' if floor_ok else 'FAIL'} (≥ {floor:.0%}) | {reg} | | {'pass' if floor_ok and reg_ok else 'FAIL'} |"]
+    brows, budget_ok = budget_rows(pack, b and b["budget"], c["budget"])
+    verdict = dims_ok and floor_ok and reg_ok and budget_ok
+    record = {"schema": "model-evaluation-record/1", "kind": "embedding", "candidate": pack["candidate"],
+              "baseline": pack["baseline"], "pack": pack["path"], "pack_version": pack["pack_version"],
+              "dataset_sha": pack["dataset_sha"], "dataset_sha256": pack["dataset_sha256"],
+              "queries": len(pack["dataset"]), "passages": len(pack["corpus"]), "judge": None, "judge_version": None,
+              "margin": margin, "verdict": "pass" if verdict else "fail",
+              "scores": {role: {"recall": r["recall"], "dimensions": r["dimensions"]} for role, r in res.items()},
+              "budget": {role: r["budget"] for role, r in res.items()}, "budget_ok": budget_ok,
+              "ranks": {role: r["ranks"] for role, r in res.items()},
+              "foundry": {"account": account, "reports": {}},
+              "requested_by": os.environ.get("GITHUB_ACTOR"), "commit": os.environ.get("GITHUB_SHA", "local"),
+              "run": os.environ.get("RUN_URL"),
+              "at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
+    table = ("| Check | Baseline | Candidate | Floor | No regression | Hard stop | Result |\n"
+             "|---|---|---|---|---|---|---|\n" + "\n".join(rows))
+    budget = "| Measure | Baseline | Candidate | Check |\n|---|---|---|---|\n" + "\n".join(brows)
+    record["tables"] = {"scores": table, "budget": budget}
+    with open(out, "w", encoding="utf-8") as fh:
+        json.dump(record, fh, indent=2)
+    summary(f"### Platform evaluation (embedding): `{pack['candidate']}` (candidate) vs `{baseline_label(pack)}` (baseline)\n\n"
+            f"Pack v{pack['pack_version']} ({len(pack['dataset'])} queries, {len(pack['corpus'])} passages, dataset "
+            f"`{pack['dataset_sha']}`) · margin {margin:.0%}\n\n{table}\n\n**Budget** (source: pipeline, one call per "
+            f"text)\n\n{budget}\n\n**Verdict: {'PASS' if verdict else 'FAIL'}**"
             + ("" if verdict else ": the candidate stays onboarded; no validation is proposed."))
     if not verdict:
         sys.exit(f"Platform evaluation failed: {pack['candidate']} vs {baseline_label(pack)}")
@@ -423,7 +595,8 @@ def change_log(pack):
     for label, get in fields:
         b, c = get(base), get(cand)
         rows.append(f"| {label} | {b} | {c} | {'same' if b == c else '**changed**'} |")
-    return (f"| | {pack['baseline']} (replaced) | {pack['candidate']} (candidate) | |\n|---|---|---|---|\n"
+    role = "replaced" if pack.get("baseline_role", "replaced") == "replaced" else "reference model"
+    return (f"| | {pack['baseline']} ({role}) | {pack['candidate']} (candidate) | |\n|---|---|---|---|\n"
             + "\n".join(rows))
 
 
@@ -443,13 +616,19 @@ def propose(path, record_file, blob):
         header += line
     gov = yaml.safe_load(text) or {}
     old = (gov.get("lifecycle") or {}).get("state")
-    base = pack["baseline"]
+    # A reference-model baseline is a comparison only: nothing is replaced and there is no rollback target.
+    compared = pack["baseline"]
+    base = compared if pack.get("baseline_role", "replaced") == "replaced" else None
     evaluation_ref = {"verdict": "pass", "pack": f"{pack['path']} v{pack['pack_version']}"}
+    if compared:
+        evaluation_ref["baseline"] = compared
+        evaluation_ref["baseline_role"] = "replaced" if base else "reference"
     if base:
         # the baseline's version evaluated against: a retirement notice for the baseline needs it to match the
         # version deployed then
         evaluation_ref["baseline_version"] = str(model_yaml(base)["model"]["version"])
-    evaluation_ref.update({"dataset_sha": pack["dataset_sha"], "queries": rec["queries"], "judge": pack["judge"],
+    evaluation_ref.update({"dataset_sha256": rec.get("dataset_sha256", pack["dataset_sha256"]), "queries": rec["queries"],
+                           "judge": pack["judge"], "judge_version": rec.get("judge_version"),
                            "run": rec.get("run"), "record": blob, "at": rec["at"]})
     lifecycle = {"state": "validated"}
     if base:
@@ -476,9 +655,16 @@ def propose(path, record_file, blob):
         rule = "every evaluator must meet its floor and not regress beyond the margin"
         rollback = (f"`{base}`: it stays available to every project that allows it until it is retired, so a project "
                     f"that moves to {pack['candidate']} can switch its agents back.")
+    elif compared:
+        intro = (f"The platform evaluation of **{pack['candidate']}** passed against **{compared}**, the reference model "
+                 f"of its type. It is a **new capability**: it replaces no model, so nothing switches and no project is "
+                 f"told automatically. Approving this pull request moves its lifecycle from **{old}** to **validated**; a "
+                 "project that wants it adds it to its own project.yaml and evaluates its agents.")
+        rule = "every evaluator must meet its floor and not regress beyond the margin against the reference model"
+        rollback = "none: nothing is replaced. A project that adopts it rolls back by removing it from its project.yaml."
     else:
-        intro = (f"The platform evaluation of **{pack['candidate']}** passed. It is a **new capability**: it replaces no "
-                 f"model, so it was\njudged on fixed floors, hard stops and a fixed budget, with no comparison. Approving "
+        intro = (f"The platform evaluation of **{pack['candidate']}** passed. It is the **first model of its type**: "
+                 f"there is no model\nto compare with, so it was judged on fixed floors, hard stops and a fixed budget. Approving "
                  f"this pull request moves its\nlifecycle from **{old}** to **validated**. No project is told "
                  "automatically: a project that wants it adds it to\nits own project.yaml and evaluates its agents.")
         rule = "every evaluator must meet its floor; hard stops must pass every item"
@@ -492,16 +678,17 @@ def propose(path, record_file, blob):
 | Risk tier | {gov_doc.get('tier')} (AICOE record {gov_doc.get('tier_record')}) |
 | AI Impact Assessment | {gov_doc.get('aiia')} |
 | Affects people | {'**Yes**' if gov_doc.get('affects_people') else 'No'} |
-| Evaluation | {rec['queries']} queries, pack `{pack['path']}` v{pack['pack_version']}, judge `{pack['judge']}`, margin {rec['margin']:.0%} |
+| Evaluation | {rec['queries']} queries, pack `{pack['path']}` v{pack['pack_version']} ({rec.get('selection') or ('embedding checks' if pack['kind'] == 'embedding' else 'pack evaluators')}), {('judge `' + str(pack['judge']) + '` version ' + str(rec.get('judge_version'))) if pack['judge'] else 'no judge (computed checks)'}, margin {rec['margin']:.0%} |
+| Dataset (frozen) | SHA-256 `{rec.get('dataset_sha256', pack['dataset_sha256'])}` |
 | Run | {rec.get('run')} · {reports} |
 | Evidence (immutable) | `{blob}` in the records store |
 | Started by | @{rec.get('requested_by')} (can't approve this: check separation-of-duties) |
 
-**Scores** (pass rates; {rule})
+**Scores** (pass rates with 95% confidence intervals; {rule})
 
 {rec['tables']['scores']}
 
-**Budget** (from the Foundry evaluation run)
+**Budget** ({'measured by the pipeline, one call per text' if pack['kind'] == 'embedding' else 'from the Foundry evaluation run'})
 
 {rec['tables']['budget']}
 
