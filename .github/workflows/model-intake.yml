@@ -157,6 +157,7 @@ jobs:
           gh label create onboarding:in-review --force --color 1d76db --description "Pull request open. Next: model risk and AI platform approve it" >/dev/null
           gh issue edit "$ISSUE_NUMBER" --add-label onboarding:in-review
           gh workflow run ci.yml --ref "$branch"
+          gh workflow run model-judge-change.yml --ref "$branch" -f base="${BASE:-main}" || echo "::warning::model-judge-change not started (it can be started by hand only once it is on main)"
           gh workflow run model-platform-deployment.yml --ref "$branch" -f plan_only=true
           {
             echo "<!-- intake-check -->"

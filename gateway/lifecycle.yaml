@@ -13,5 +13,5 @@ evaluation:
   # new and the current judge and posts the result on the pull request; model risk approves it, and from the merge
   # the platform uses the new judge.
   judge:
-    default: gpt-5.4-nano
+    default: gpt-5.1
     profiles: {}              # optional, per model type: e.g. reasoning: <model>; embedding models have no judge
