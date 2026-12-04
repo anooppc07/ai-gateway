@@ -7,4 +7,15 @@ affects_people: false
 sponsor: ai-platform-team
 intake_issue: null
 lifecycle:
-  state: validated          # evaluated and approved before decision records existed (test bed)
+  state: validated
+  evaluation:
+    judge: gpt-5.1
+    judge_version: '2025-11-13'
+    dataset_sha256: f41ea15b03bca679243446015147279ddcef61fca74953e4488c070bac8ed354
+    queries: 15
+    record: dev/evaluations/gpt-5-mini/20261204T060927Z-run47278778213-rebaseline.json
+    run: https://github.com/anooppc07/ai-gateway/actions/runs/47278778213
+    at: '2026-12-04T06:09:27+00:00'
+    rebaselined: true
+  monitoring:
+    baseline_record: dev/evaluations/gpt-5-mini/20261204T060927Z-run47278778213-rebaseline.json

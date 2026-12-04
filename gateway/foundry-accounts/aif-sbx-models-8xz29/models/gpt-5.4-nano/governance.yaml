@@ -16,7 +16,15 @@ lifecycle:
     dataset_sha: a0fa859adbb2
     queries: 15
     judge: gpt-5.1
-    baseline_version: '2026-03-17'   # backfilled: gpt-5.4-mini's version since onboarding (git history); recorded by validations from now on
-    run: https://github.com/anooppc07/ai-gateway/actions/runs/45110700524
-    record: dev/evaluations/gpt-5.4-nano/20261123T041831Z-run45110700524.json
-    at: '2026-11-23T04:18:31+00:00'
+    baseline_version: '2026-03-17'
+    run: https://github.com/anooppc07/ai-gateway/actions/runs/47278778213
+    record: dev/evaluations/gpt-5.4-nano/20261204T061104Z-run47278778213-rebaseline.json
+    at: '2026-12-04T06:11:04+00:00'
+    judge_version: '2025-11-13'
+    dataset_sha256: f41ea15b03bca679243446015147279ddcef61fca74953e4488c070bac8ed354
+    rebaselined: true
+    previous:
+      judge: gpt-5.1
+      record: dev/evaluations/gpt-5.4-nano/20261123T041831Z-run45110700524.json
+  monitoring:
+    baseline_record: dev/evaluations/gpt-5.4-nano/20261204T061104Z-run47278778213-rebaseline.json
