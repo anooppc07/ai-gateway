@@ -1,5 +1,6 @@
 # Gateway policy deployment: the shared policy fragments in gateway/policy-fragments/ (one APIM policy fragment per
-# file) with the global kill switch ks-gateway-all, gateway-tenant-id, the Content Safety backend and the telemetry
+# file), the all-APIs policy gateway/policy-global/all-apis.xml (the forward; streaming for APIs that set
+# stream-response) with the global kill switch ks-gateway-all, gateway-tenant-id, the Content Safety backend and the telemetry
 # logger; then the gateway smoke test. Every project's model, tool and agent API includes the fragments, so a change
 # reaches all of them at once, with no project redeployed. Unit: _policies.yml (one environment).
 #
@@ -16,9 +17,9 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
-    paths: ["gateway/policy-fragments/**", "gateway/terraform/gateway-policies/**"]
+    paths: ["gateway/policy-fragments/**", "gateway/policy-global/**", "gateway/terraform/gateway-policies/**"]
   pull_request:
-    paths: ["gateway/policy-fragments/**", "gateway/terraform/gateway-policies/**"]
+    paths: ["gateway/policy-fragments/**", "gateway/policy-global/**", "gateway/terraform/gateway-policies/**"]
   workflow_dispatch:
 
 permissions:

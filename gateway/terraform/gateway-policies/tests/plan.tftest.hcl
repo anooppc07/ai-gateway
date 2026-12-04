@@ -243,3 +243,16 @@ run "agent_app_id_must_be_a_client_id" {
 
   expect_failures = [var.agents_app_id]
 }
+
+run "all_apis_policy_forwards_and_streams_on_request" {
+  command = plan
+
+  assert {
+    condition     = strcontains(azurerm_api_management_policy.all_apis.xml_content, "stream-response") && strcontains(azurerm_api_management_policy.all_apis.xml_content, "buffer-response=\"false\"")
+    error_message = "The all-APIs policy streams (buffer-response=\"false\") for APIs that set stream-response."
+  }
+  assert {
+    condition     = length(regexall("<forward-request", azurerm_api_management_policy.all_apis.xml_content)) == 2
+    error_message = "The all-APIs policy forwards every request: a streaming forward and the default one."
+  }
+}

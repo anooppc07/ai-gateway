@@ -107,3 +107,17 @@ resource "azurerm_api_management_policy_fragment" "shared" {
   # Fragments also reference backends (llm-content-safety backend-id): APIM refuses a fragment whose backend is missing.
   depends_on = [azurerm_api_management_named_value.tenant_id, azurerm_api_management_named_value.agents_app_id, azurerm_api_management_named_value.kill_switch_all, azurerm_api_management_named_value.apim_identity, azapi_resource.content_safety_backend]
 }
+
+# The all-APIs (global) policy: the forward every API's <base /> reaches, streaming for APIs that ask for it
+# (stream-response). gateway/policy-global/all-apis.xml.
+resource "azurerm_api_management_policy" "all_apis" {
+  api_management_id = data.azurerm_api_management.this.id
+  xml_content       = file("${local.repo_root}/gateway/policy-global/all-apis.xml")
+
+  lifecycle {
+    precondition {
+      condition     = strcontains(file("${local.repo_root}/gateway/policy-global/all-apis.xml"), "buffer-response=\"false\"")
+      error_message = "gateway/policy-global/all-apis.xml must keep the streaming forward (buffer-response=\"false\") for APIs that set stream-response."
+    }
+  }
+}

@@ -1,0 +1,24 @@
+<!-- AI gateway: the all-APIs (global) policy of APIM, deployed by gateway-policy-deployment
+     (gateway/terraform/gateway-policies). Every API, operation and product policy on this gateway starts each section
+     with <base /> (Azure Policy "API Management policies should inherit parent scope policies using <base />", Deny in
+     the client's subscriptions), so the request is forwarded here.
+
+     backend: a policy's backend section takes only one element, so an API can't add its own forward next to <base />.
+     APIs that stream set the context variable stream-response to true in their inbound section (the tool APIs: MCP
+     over Server-Sent Events), and the forward then passes each event on as it arrives (buffer-response="false");
+     every other API keeps the default forward. -->
+<policies>
+  <inbound />
+  <backend>
+    <choose>
+      <when condition="@(context.Variables.GetValueOrDefault&lt;bool&gt;(&quot;stream-response&quot;, false))">
+        <forward-request buffer-response="false" />
+      </when>
+      <otherwise>
+        <forward-request />
+      </otherwise>
+    </choose>
+  </backend>
+  <outbound />
+  <on-error />
+</policies>
