@@ -31,8 +31,48 @@ LABELS = {  # issue form label -> field
     "Does the use case affect people (decisions about individuals)?": "affects_people",
     "Replaces model (optional)": "replaces",
     "Embedding dimensions (embedding models only)": "embedding_dimensions",
+    "Model source": "source",
+    "Hosting (connected and trained models)": "hosting",
+    "Endpoint base URL (connected endpoints only)": "endpoint_url",
+    "Provider model ID (connected endpoints only)": "provider_model",
+    "Authentication to the endpoint (connected endpoints only)": "endpoint_auth",
+    "Key Vault secret holding the key (connected endpoints with an API key only)": "key_secret",
+    "Where prompts and answers are processed (connected endpoints only)": "data_location",
+    "Data-processing agreement or vendor assessment (connected endpoints only)": "dpa_reference",
+    "Deployment name in the hosting account (trained models only)": "deployment_name",
+    "Base model and version (trained models only)": "base_model",
+    "Training lineage reference (trained models only)": "lineage",
+    "Originating evaluation record (trained models only)": "evaluation_record",
+    "Model card (trained models only)": "model_card",
+    "Evaluation dataset reference (trained models only)": "dataset_uri",
+    "Evaluation dataset version (trained models only)": "dataset_version",
+    "Evaluation dataset SHA-256 (trained models only)": "dataset_sha256",
 }
-OPTIONAL = {"replaces", "embedding_dimensions"}   # embedding_dimensions: required for embedding models (check)
+# Required only in some cases, checked in check(): embedding_dimensions for embedding models; hosting, the connected
+# endpoint and the training evidence by source. "source" is optional for requests opened before the field existed
+# (they are catalog models).
+CONNECTED_FIELDS = ["endpoint_url", "provider_model", "endpoint_auth", "data_location", "dpa_reference"]
+TRAINED_FIELDS = ["base_model", "lineage", "evaluation_record", "model_card", "dataset_uri", "dataset_version",
+                  "dataset_sha256"]
+OPTIONAL = ({"replaces", "embedding_dimensions", "source", "hosting", "key_secret", "deployment_name"}
+            | set(CONNECTED_FIELDS) | set(TRAINED_FIELDS))
+CATALOG, CONNECTED, TRAINED = ("Platform-provided (Foundry catalog)", "Third-party provider (connected)",
+                               "Trained or fine-tuned by a team")
+FINE_TUNED = "Fine-tuned Azure OpenAI model, deployed in the hosting account"
+CONNECTED_HOSTING = {   # hosting option -> connected provider recorded in model.yaml
+    "Connected endpoint: Azure Databricks Model Serving": "databricks",
+    "Connected endpoint: Google Gemini API or Vertex AI": "gemini",
+    "Connected endpoint: other OpenAI-compatible endpoint": "openai-compatible",
+}
+HOSTING_REFUSED = {
+    "Bring Your Own Weights in Foundry (preview)":
+        "Bring Your Own Weights in Foundry is the target pattern for trained models but is in preview and not enabled "
+        "on this platform yet; host the model on a connected endpoint meanwhile.",
+}
+MANAGED_IDENTITY = "Managed identity (Microsoft Entra; Azure Databricks)"
+KEY_VAULT = "API key held in Key Vault"
+KV_SECRET_RE = re.compile(r"^https://[a-z0-9-]{3,24}\.vault\.azure\.net/secrets/[A-Za-z0-9-]{1,127}(/[0-9a-f]{32})?/?$")
+SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 PLACEHOLDERS = {"_No response_", "_no response_"}
 TEMPLATES = os.path.join(ROOT, "gateway", "model-evals", "templates")
 PROFILES = {"general-purpose": "openai", "reasoning": "openai", "embedding": "embeddings"}   # profile -> gateway api
@@ -58,6 +98,69 @@ def parse(body):
         v = "\n".join(line for line in v.splitlines() if line.strip() not in PLACEHOLDERS).strip()
         out[k] = "" if v in ("", "None") else v
     return out
+
+
+def label_of(key):
+    return next(lbl for lbl, k in LABELS.items() if k == key)
+
+
+def source_errors(fields):
+    """What the model source requires: nothing extra for a catalog model; a connected endpoint and its data controls for
+    a third-party model; hosting and the training evidence for a trained model."""
+    errors = []
+    source = fields.get("source") or CATALOG
+    hosting = fields.get("hosting", "")
+    connected = hosting in CONNECTED_HOSTING
+    if source == CATALOG:
+        extra = [k for k in ["hosting", "key_secret", "deployment_name"] + CONNECTED_FIELDS + TRAINED_FIELDS if fields.get(k)]
+        if extra:
+            errors.append("**Model source** is the Foundry catalog, but the connected or trained sections are filled in "
+                          f"({', '.join(label_of(k) for k in extra)}): empty them, or change the source.")
+        return errors
+    if not hosting:
+        return [f"**{label_of('hosting')}** is empty: a {source.lower()} model needs it."]
+    if hosting in HOSTING_REFUSED:
+        return [f"**Hosting** `{hosting}` is refused: {HOSTING_REFUSED[hosting]}"]
+    if source == CONNECTED and not connected:
+        errors.append(f"**Hosting** `{hosting}`: a third-party model runs on a connected endpoint.")
+    if source == CONNECTED and any(fields.get(k) for k in TRAINED_FIELDS + ["deployment_name"]):
+        errors.append("The **trained models only** section is filled in, but the source is a third-party provider: "
+                      "empty it, or set the source to a trained model.")
+    if source == TRAINED:
+        for key in TRAINED_FIELDS:
+            if not fields.get(key):
+                errors.append(f"**{label_of(key)}** is empty: a trained model needs it.")
+        sha = fields.get("dataset_sha256", "")
+        if sha and not SHA256_RE.match(sha):
+            errors.append(f"**Evaluation dataset SHA-256** `{sha}`: 64 hexadecimal characters.")
+        dep = fields.get("deployment_name", "")
+        if hosting == FINE_TUNED and not dep:
+            errors.append(f"**{label_of('deployment_name')}** is empty: the pipeline adopts the fine-tuned model's "
+                          "existing deployment.")
+        if dep and not NAME_RE.match(dep.lower()):
+            errors.append(f"**Deployment name** `{dep}`: lowercase letters, digits, dots and hyphens only.")
+    if connected:
+        for key in CONNECTED_FIELDS:
+            if not fields.get(key):
+                errors.append(f"**{label_of(key)}** is empty: a connected endpoint needs it.")
+        url = fields.get("endpoint_url", "")
+        if url and not re.match(r"^https://[^\s/]+(/\S*)?$", url):
+            errors.append(f"**Endpoint base URL** `{url}`: an https URL.")
+        pm = fields.get("provider_model", "")
+        if pm and (pm.lower().endswith("latest") or pm.lower() in ("auto", "default")):
+            errors.append(f"**Provider model ID** `{pm}`: give a versioned model, not an alias the provider can move.")
+        auth = fields.get("endpoint_auth", "")
+        if auth == MANAGED_IDENTITY and CONNECTED_HOSTING[hosting] != "databricks":
+            errors.append("**Authentication**: managed identity works for Azure Databricks; other providers use an API "
+                          "key held in Key Vault.")
+        if auth == KEY_VAULT and not KV_SECRET_RE.match(fields.get("key_secret", "")):
+            errors.append(f"**{label_of('key_secret')}**: the Key Vault secret URI "
+                          "(https://<vault>.vault.azure.net/secrets/<name>).")
+        if auth != KEY_VAULT and fields.get("key_secret"):
+            errors.append("**Key Vault secret** is only for API-key authentication.")
+    elif fields.get("endpoint_url") or fields.get("provider_model"):
+        errors.append("The **connected endpoints only** section is filled in, but the hosting isn't a connected endpoint.")
+    return errors
 
 
 def hosting_account(environment="dev"):
@@ -91,6 +194,9 @@ def check(fields):
             errors.append(f"**Embedding dimensions** `{dims}`: a whole number, 1 to 8192.")
     elif dims:
         errors.append("**Embedding dimensions** is only for embedding models: leave it empty for chat models.")
+    errors += source_errors(fields)
+    if any(e.startswith("**Hosting** ") and "refused" in e for e in errors):
+        refused = True
     cap = fields.get("capacity", "")
     if cap and (not cap.isdigit() or not 1 <= int(cap) <= 1000):
         errors.append(f"**Capacity** `{cap}`: a whole number of thousand tokens per minute, 1 to 1000.")
@@ -144,10 +250,30 @@ def render(fields, issue, out_dir, requester):
         "model": {"format": "OpenAI", "name": name, "version": fields["model_version"]},
         "deployment": {"name": name, "sku": "GlobalStandard", "capacity": int(fields["capacity"]),
                        "version_upgrade": "NoAutoUpgrade", "existing": False},
+        "source": "platform",
         "guardrail": "Microsoft.DefaultV2",
         "docs_file": "docs.md",
         "tests_file": "tests.yaml",
     }
+    source = fields.get("source") or CATALOG
+    trained, hosting = source == TRAINED, fields.get("hosting", "")
+    model["source"] = {CATALOG: "platform", CONNECTED: "third-party", TRAINED: "project-trained"}[source]
+    if hosting == FINE_TUNED:
+        # A fine-tuned model already deployed in the hosting account: the pipeline adopts that deployment (Terraform
+        # import) instead of creating one, then manages it like any other (pinned, guardrail, kill switch).
+        model["deployment"]["name"] = fields["deployment_name"]
+        model["deployment"]["existing"] = True
+    elif hosting in CONNECTED_HOSTING:
+        # A connected model: no deployment in the hosting account. The gateway gets a backend for the provider's
+        # OpenAI-compatible endpoint and calls it with the provider model ID; projects still call <connection>/<name>.
+        # The provider's guardrails aren't the platform's, so answers are checked by Content Safety by default.
+        del model["deployment"], model["guardrail"]
+        model["model"] = {"format": "OpenAI-compatible", "name": fields["provider_model"],
+                          "version": fields["model_version"]}
+        auth = ({"type": "managed-identity"} if fields["endpoint_auth"] == MANAGED_IDENTITY
+                else {"type": "key-vault", "secret": fields["key_secret"].rstrip("/")})
+        model["connected"] = {"provider": CONNECTED_HOSTING[hosting], "endpoint": fields["endpoint_url"].rstrip("/"),
+                              "auth": auth, "capacity": int(fields["capacity"]), "check_answers": True}
     if fields["profile"] == "embedding":
         # The vector size is part of the version: an index built with one size can't be searched with another.
         model["embedding"] = {"dimensions": int(fields["embedding_dimensions"])}
@@ -161,6 +287,24 @@ def render(fields, issue, out_dir, requester):
         "requested_by": requester,
         "lifecycle": {"state": "onboarded"},   # onboarded -> evaluated -> validated -> retired, each by a merged PR
     }
+    governance["source"] = model["source"]
+    if hosting in CONNECTED_HOSTING:
+        # Data leaves the platform's Azure boundary: model risk approves where it is processed and under what agreement.
+        governance["connected"] = {"provider": CONNECTED_HOSTING[hosting], "endpoint": fields["endpoint_url"].rstrip("/"),
+                                   "data_location": fields["data_location"], "agreement": fields["dpa_reference"]}
+    if trained:
+        # Evidence from the training platform. The dataset is referenced, never copied: the platform checks its
+        # version and hash before each evaluation run, and a mismatch stops the run.
+        governance["training"] = {
+            "trained_by": fields["owner"].lstrip("@"),
+            "base_model": fields["base_model"],
+            "hosting": "azure-openai-fine-tuned" if hosting == FINE_TUNED else CONNECTED_HOSTING[hosting],
+            "lineage": fields["lineage"],
+            "evaluation_record": fields["evaluation_record"],
+            "model_card": fields["model_card"],
+            "dataset": {"uri": fields["dataset_uri"], "version": fields["dataset_version"],
+                        "sha256": fields["dataset_sha256"].lower()},
+        }
     with open(os.path.join(folder, "governance.yaml"), "w", encoding="utf-8") as fh:
         fh.write(f"# Governance record of {name}, from intake request #{issue}. Owned by model risk (CODEOWNERS): changed\n"
                  "# only by a reviewed pull request. The requester can't approve it (check separation-of-duties).\n"
@@ -223,6 +367,7 @@ Onboarding model **{r['model']}** (version {fields['model_version']}, {fields['p
 | Risk tier | {r['tier']} (AICOE record {one_line(fields['tier_record'])}) |
 | AI Impact Assessment | {one_line(fields['aiia'])} |
 | Affects people | {people} |
+| Source | {source_line(fields)} |
 | Sponsor / owner | {one_line(fields['sponsor'])} / @{fields['owner'].lstrip('@')} |
 | Capacity | {fields['capacity']}k tokens per minute, version pinned (no automatic upgrade) |
 
@@ -254,6 +399,22 @@ their approval. An approval counts only for the version it was given on; if the 
 
 Don't edit the files here: changes come from the request, so the record stays in one place.
 """
+
+
+def source_line(fields):
+    source, hosting = fields.get("source") or CATALOG, fields.get("hosting", "")
+    if source == CATALOG:
+        return "Foundry catalog model"
+    where = (f"adopted from deployment `{fields.get('deployment_name')}`" if hosting == FINE_TUNED else
+             f"**connected endpoint** {one_line(fields.get('endpoint_url'))} (model `{one_line(fields.get('provider_model'))}`, "
+             f"{one_line(fields.get('endpoint_auth'))}); **data processed** {one_line(fields.get('data_location'))}; "
+             f"agreement {one_line(fields.get('dpa_reference'))}; answers checked by Content Safety")
+    if source == CONNECTED:
+        return f"**Third-party provider** ({one_line(fields.get('provider'))}): {where}"
+    return (f"**Trained by a team**: base {one_line(fields.get('base_model'))}, {where}; lineage {one_line(fields.get('lineage'))}; evaluation record "
+            f"{one_line(fields.get('evaluation_record'))}; model card {one_line(fields.get('model_card'))}; dataset "
+            f"{one_line(fields.get('dataset_uri'))} v{one_line(fields.get('dataset_version'))} "
+            f"(SHA-256 `{(fields.get('dataset_sha256') or '')[:12]}…`)")
 
 
 def evaluation_line(fields, r):
