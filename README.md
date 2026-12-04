@@ -48,8 +48,8 @@ shared policy, or the environment's models), so a stage is a single box, not a m
 
 | Pipeline | What it does | Terraform state |
 |---|---|---|
-| `gateway-policy-deployment`: the shared gateway policy | the **policy fragments** in `gateway/policy-fragments/` (kill switches, limits, routing, identity checks, content safety) that every project's agent, model and tool API includes; the **global kill switch** `ks-gateway-all` (created `active` once); the named value `gateway-tenant-id`; the **Content Safety backend** `content-safety` (managed identity); the gateway's Application Insights logger. A change reaches every project of the environment at once, with no project redeployed. Smoke test: every fragment is on the gateway, the global kill switch state, the model registry | `ai-gateway-policies-<env>.tfstate` |
-| `model-platform-deployment`: host the models | for each model of the environment's hosting accounts (`gateway/foundry-accounts/<account>/` with `environment: <env>`): the deployment (version, SKU, capacity) with its **guardrail**, an APIM **backend**, a **registry entry** `model-meta-<model>`, a **kill switch** `ks-model-<model>` (created `active` once), the model in the `platform-models` **catalog**. Smoke test (deployment healthy, backend registered, kill switch set), then the Developer Portal. **It creates no API anyone can call:** each project gets its own model API, `models/<project>`, from use-case onboarding in the project repository | `ai-gateway-models-<env>.tfstate` |
+| `gateway-policy-deployment`: the shared gateway policy | the **policy fragments** in `gateway/policy-fragments/` (kill switches, limits, routing, identity checks, content safety) that every project's agent, model and tool API includes; the **global kill switch** `ks-gateway-all` (created `active` once); the named values `gateway-tenant-id` and `apim-identity-client-id` (which identity APIM calls with: `systemAssigned`, or a user-assigned client ID); the **Content Safety backend** `content-safety` (managed identity); the gateway's Application Insights logger. A change reaches every project of the environment at once, with no project redeployed. Smoke test: every fragment is on the gateway, the global kill switch state, the model registry | `ai-gateway-policies-<env>.tfstate` |
+| `model-platform-deployment`: host the models | for each model of the environment's hosting accounts (`gateway/foundry-accounts/<account>/` with `environment: <env>`): the deployment (version, SKU, capacity) with its **guardrail**, an APIM **backend**, a **registry entry** `model-meta-<model>`, a **kill switch** `ks-model-<model>` (created `active` once), the `platform-models` product and its **catalog page** (API *Model catalog*: every model and its model card). Smoke test (deployment healthy, backend registered, kill switch set), then the Developer Portal. **It creates no API anyone can call:** each project gets its own model API, `models/<project>`, from use-case onboarding in the project repository | `ai-gateway-models-<env>.tfstate` |
 
 **When a run stops, nothing has changed yet** if it stops in a plan: a fragment file doesn't start with `<fragment>`,
 or the environment has no Content Safety account. During an apply, Azure can refuse a change (an invalid policy, no
@@ -97,6 +97,8 @@ as **variables** (not secrets); the jobs pass them to Terraform (`TF_VAR_*`) and
 | `CONTENT_SAFETY_ACCOUNT`, `CONTENT_SAFETY_RESOURCE_GROUP` | Azure AI Content Safety for the prompt checks (required) | `cs-tst-3471ad` |
 | `APP_INSIGHTS_NAME`, `APP_INSIGHTS_RESOURCE_GROUP` | gateway telemetry and token metrics (optional) | `aiazrgtstmodelnpr013471ad` |
 | `PORTAL_ANONYMOUS` | products visible in the portal without sign-in | `false` |
+| `APIM_IDENTITY_CLIENT_ID` | optional: client ID of a **user-assigned** identity attached to APIM, which APIM then uses for its calls (Foundry models and agents, Content Safety, tool backends), named value `apim-identity-client-id`. Empty: APIM's **system-assigned** identity (named value `systemAssigned`). Removing it switches back | empty (dev: `id-apim-agents-3471ad` is created and attached, not switched on yet) |
+| `AGENTS_APP_ID` | client ID of the agent app (`scripts/setup_agents_app.py`): audience of agent callers' tokens, named value `agents-app-id`. Also set in the project repository's `agent-<env>` | `AI Gateway Agents (dev)` |
 | `TF_STATE_RESOURCE_GROUP`, `TF_STATE_STORAGE_ACCOUNT`, `TF_STATE_CONTAINER` | Terraform state | `stscbxtf3471ad5a` / `tfstate` |
 | `RECORDS_STORAGE_ACCOUNT`, `RECORDS_CONTAINER` | decision records, immutable (required for a deployment; container default `records`) | the state account / `records` |
 
@@ -113,9 +115,42 @@ folders under `gateway/foundry-accounts/` (`account.yaml`). The project reposito
 | | **Reader** | the Content Safety account | lookup for the backend |
 | | **Storage Blob Data Contributor** | the Terraform state container | state |
 | | Federated credential | the identity, trusting `repo:<owner>@<id>/ai-gateway@<id>:environment:model-<env>` | GitHub OIDC sign-in |
-| APIM managed identity (runtime) | **Foundry User** | each hosting account and the agent account | call the models and the agents |
+| | Role `agents.all` | the agent app (Entra) | the agent pipeline's smoke tests call every agent (`scripts/setup_agents_app.py`); no Entra rights |
+| APIM managed identity (runtime): system-assigned, or the user-assigned one in `APIM_IDENTITY_CLIENT_ID` | **Foundry User** | each hosting account and the agent account | call the models and the agents |
+| | **Foundry Agent User Identity Impersonation** (custom) | the agent account | pass the caller's identity to hosted agents |
 | | **Cognitive Services User** | the Content Safety account | prompt checks |
 | Platform engineer (platform stack) | Owner, or Contributor + Role Based Access Control Administrator | the platform resource group | create resources and role assignments |
+
+### APIM's identity: system-assigned or user-assigned
+
+APIM calls the models, the agents, Content Safety and tool backends with a managed identity. Which one is a choice
+per environment; the default is unchanged:
+
+| GitHub variable `APIM_IDENTITY_CLIENT_ID` (`model-<env>`) | Named value `apim-identity-client-id` | APIM calls with |
+|---|---|---|
+| not set (default) | `systemAssigned` | its **system-assigned** identity |
+| a client ID | that client ID | that **user-assigned** identity (`clientId` on the `content-safety` backend too) |
+
+Every `authentication-managed-identity` passes the named value as `client-id` (APIM accepts `systemAssigned` or a
+GUID there). The choice is read by the fragments `model-api-route` (model calls) and `project-inbound` (agent calls), the
+`content-safety` backend, and the tool policies of the project repository (`backend.auth: managed_identity`).
+
+A user-assigned identity keeps its roles when APIM is recreated, and its roles can be granted before APIM exists.
+To switch an environment (the system-assigned identity stays attached, so switching back is always possible):
+
+1. A subscription Owner creates the identity, attaches it to APIM next to the system-assigned one and grants it the
+   same roles as the table above: `gateway/test-setup/4-apim-user-assigned-identity.sh` (dev; copy and adjust the
+   names for another environment).
+2. Set `APIM_IDENTITY_CLIENT_ID` in the environment `model-<env>` to the identity's client ID.
+3. Run `gateway-policy-deployment` for the environment; then check model calls (use-case onboarding), agent calls
+   (agent deploy) and content safety.
+4. Tool owners whose backend takes APIM's identity grant their backend's role to the user-assigned identity too.
+
+To switch back: delete the variable and run `gateway-policy-deployment` again.
+
+Dev: `id-apim-agents-3471ad` (client ID `9ddd09f7-a90f-42f0-bd14-89792a618657`) is created, attached to
+`apim-agents-3471ad` and holds the roles; `APIM_IDENTITY_CLIENT_ID` isn't set yet, so dev still uses the
+system-assigned identity.
 
 Step-by-step flows, triggers and validation of both jobs: [gateway/README.md](gateway/README.md).
 
@@ -258,8 +293,8 @@ flowchart TB
   subgraph APIM["APIM instance (one per environment)"]
     direction TB
     subgraph PRODUCTS["Products: what consumers subscribe to"]
-      PA["agents-&lt;env&gt; (e.g. agents-sandbox)<br/>subscription key covers every agent of its projects"]
-      PM["platform-models<br/>model catalog in the Developer Portal"]
+      PA["agents-&lt;project&gt;<br/>groups a project's agent API in the Developer Portal (no key needed)"]
+      PM["platform-models<br/>Model catalog page in the Developer Portal"]
     end
     subgraph AGENTAPI["Agent API: one per project<br/>project-&lt;project&gt; · path /ai/&lt;project&gt;<br/>API policy: project quota + fragments project-inbound / project-outbound"]
       OPA["Operations: three per agent<br/>GET · POST · DELETE /&lt;agent&gt;/* (the agent's Foundry path follows)<br/>operation policy: agent values + fragments agent-caller / agent-guardrails / agent-route"]
@@ -273,7 +308,7 @@ flowchart TB
       BE["Backends<br/>model-&lt;account&gt;-&lt;deployment&gt; (one per model)<br/>content-safety"]
     end
   end
-  C(["Caller (app, channel)"]) -->|"subscription key"| OPA
+  C(["Caller (user, app, agent)"]) -->|"Entra token for the agent app, with the agent's role"| OPA
   PA -.-> AGENTAPI
   PM -.-> MODELAPI
   OPA -->|"Foundry Responses API, agent + version pinned"| FP["Foundry project<br/>(agents)"]
@@ -289,8 +324,8 @@ flowchart TB
 ```text
 apim-agents-3471ad
 ├── Products
-│   ├── agents-test ────────────────── APIs: project-models-demo, project-proj-default   (subscription key + Entra token)
-│   └── platform-models ────────────── APIs: models-models-demo, models-proj-default     (catalog; project identities only)
+│   ├── agents-<project> ───────────── API: project-<project>   (portal grouping; calls need the agent app token + role, no key)
+│   └── platform-models ────────────── APIs: model-catalog (page only), models-models-demo, models-proj-default     (project identities only)
 ├── APIs
 │   ├── project-models-demo           /ai/models-demo                 agent API of project models-demo
 │   │   ├── basic-code-agent-{get,post,delete}   /basic-code-agent/*    hosted (code) agent
@@ -305,7 +340,7 @@ apim-agents-3471ad
 ├── Policy fragments                  agent-caller, agent-guardrails, agent-route, project-inbound, project-outbound,
 │                                     model-api-caller, model-api-route, model-content-safety
 ├── Named values
-│   ├── gateway:  ks-gateway-all, gateway-tenant-id
+│   ├── gateway:  ks-gateway-all, gateway-tenant-id, agents-app-id
 │   ├── agents:   ks-agent-<agent>, agent-name-<agent>, agent-version-<agent>   (× 4 agents)
 │   └── models:   ks-model-gpt-5-4-mini, model-meta-gpt-5-4-mini, model-limit-<project>-gpt-5-4-mini
 └── Backends                          model-aif-tst-models-3471ad-gpt-5-4-mini  →  aif-tst-models-3471ad/openai
@@ -320,14 +355,16 @@ apim-agents-3471ad
 | Agent operations | agent | `<agent>-get`, `<agent>-post`, `<agent>-delete` on `/<agent>/*` | `agent-deploy` (`register`) |
 | Agent API policy / operation policy | project / agent | from the project repository's `templates/` | `agent-deploy` (`register`), project repository |
 | `ks-agent-*`, `agent-name-*`, `agent-version-*` | agent | | `agent-deploy` (`register`) |
-| Product `agents-<env>` | as set in `project.yaml` `gateway.product` | e.g. `agents-sandbox` | `agent-deploy` (`register`) |
+| Product `agents-<project>` (portal grouping; no key needed) | as set in `project.yaml` `gateway.product` | e.g. `agents-models-demo` | `agent-deploy` (`register`) |
+| Agent app roles `agent.<project>.all`, `agent.<project>.<agent>` (Entra, not in APIM) | project / agent | | `agent-deploy` (`register`) |
 | Foundry project (in the agent Foundry account, not in APIM) | project | `foundry.project` | use-case onboarding, project repository |
 | Model API + its policy | project | `models-<project>`, path `models/<project>` | use-case onboarding, project repository |
 | `model-limit-<project>-<model>` | project and model | | use-case onboarding, project repository |
 | AI Gateway connection (in the Foundry project, not in APIM) | project | `models.connection`, unique per agent account | use-case onboarding, project repository |
 | Model backend, `ks-model-*`, `model-meta-*` | model | `model-<account>-<deployment>` | `model-platform-deployment` |
 | Product `platform-models` | gateway | | `model-platform-deployment` |
-| Policy fragments, `ks-gateway-all`, `gateway-tenant-id`, backend `content-safety` | gateway | | `gateway-policy-deployment` |
+| Policy fragments, `ks-gateway-all`, `gateway-tenant-id`, `agents-app-id`, backend `content-safety` | gateway | | `gateway-policy-deployment` |
+| Agent app (Entra) and its role `agents.all` | environment | `AI Gateway Agents (<env>)` | tenant admin, once: `scripts/setup_agents_app.py` |
 
 The model deployment itself exists **once** per model in its hosting account; every project's model API routes to
 the same deployment through the same backend. What differs per project is the front door: who may call it, which
@@ -339,18 +376,20 @@ APIM runs the operation policy, which calls the API policy at `<base />`. Thin p
 hold only their own values and include the shared fragments.
 
 ```text
-Agent call   <method> /ai/<project>/<agent>/<the agent's Foundry path>   (subscription key + caller's Entra token)
+Agent call   <method> /ai/<project>/<agent>/<the agent's Foundry path>   (caller's Entra token for the agent app; no key)
              e.g. POST .../basic-code-agent/endpoint/protocols/openai/responses?api-version=v1   (hosted)
                   POST .../demo-assistant/openai/v1/responses                                 (prompt)
 └─ operation policy  <agent>-<method>                       project repository: templates/agent-operation-policy.xml
-   ├─ set variables: agent, kind, ks-agent-<agent>, agent-name, agent-version, rate limit
-   ├─ fragment agent-caller         caller's Entra token (aud https://ai.azure.com) validated, object ID kept
+   ├─ set variables: agent, agent-project, agent-access, kind, ks-agent-<agent>, agent-name, agent-version, rate limit
+   ├─ fragment agent-caller         the token the caller sent, if the agent's access list accepts it: gateway
+   │                                (agent app token + role) or foundry (caller's Foundry token, forwarded)
    ├─ fragment agent-guardrails     global kill switch → agent kill switch → agent rate limit
    ├─ quota-by-key                  agent daily quota
    ├─ <base /> ─► API policy  project-<project>             project repository: templates/project-policy.xml
    │              ├─ set variable: project rate limit
    │              ├─ quota-by-key   project daily quota
    │              └─ fragment project-inbound   project rate limit, correlation ID, APIM managed identity
+   │                                            (or the caller's Foundry token, when the caller sent one)
    ├─ fragment agent-route          the agent's own Foundry endpoints only (else 404), body/query/headers unchanged;
    │                                prompt: agent_reference = evaluated version; hosted: x-ms-user-identity = caller,
    │                                new sessions bound to the evaluated version (endpoint pinned in Foundry)
@@ -390,6 +429,7 @@ See [Shared policy](#shared-policy-policy-fragments), [Kill switches](#kill-swit
 | `gateway/model-evals/<candidate>.yaml`, `templates/<type>.yaml` | platform evaluation packs, and the templates the intake writes them from (model risk) |
 | `scripts/release_plan.py` | which stages run and whether each pipeline has a change (their `plan` job) |
 | `scripts/set_github_environment.sh`, `gateway/scripts/platform_env.py` | setting an environment's GitHub variables; reading them |
+| `scripts/setup_agents_app.py` | one-time Entra setup of an environment's agent app (tenant admin) |
 
 ## Shared policy (policy fragments)
 
@@ -417,16 +457,16 @@ Each agent operation and project API policy only sets its own values as context 
 
 | Fragment | Included by | Does |
 |---|---|---|
-| `agent-guardrails` | agent operation policy, before `<base />` | global kill switch `ks-gateway-all` and agent kill switch (503), agent rate limit |
-| `agent-caller` | agent operation policy, before `<base />` | validates the caller's Entra token (the one it would send to Foundry: audience `https://ai.azure.com`, this tenant); keeps its object ID; removes caller-sent `x-ms-user-identity` / `x-ms-user-isolation-key` |
+| `agent-guardrails` | agent operation policy, before `<base />` | global kill switch `ks-gateway-all` and agent kill switch (503), agent rate limit per caller |
+| `agent-caller` | agent operation policy, before `<base />` | who may call: the tokens the agent's **access list** accepts (`agent.yaml` `access`, default `[gateway]`); the caller sends **one** token in `Authorization`, and with both listed either kind works (picked by the token's audience). **gateway**: token for the **agent app** (audience = named value `agents-app-id`) with the role `agent.<project>.<agent>`, `agent.<project>.all` or `agents.all`, else `403 AGENT_NOT_ALLOWED`; the token stops at the gateway. **foundry**: the caller's Foundry token (`https://ai.azure.com`), forwarded; Foundry checks the caller's Foundry role. Always this tenant; keeps the caller's object ID (limits, sessions); removes caller-sent `x-ms-user-identity` / `x-ms-user-isolation-key` |
 | `agent-route` | agent operation policy, after `<base />` | **transparent route**: the caller's Foundry path after `/<project path>/<agent>/` goes to the agent's Foundry endpoint with body, query string and headers unchanged. Hosted: `endpoint/...` only, `x-ms-user-identity` = caller (per-caller sessions), new sessions bound to the evaluated version. Prompt: `openai/v1/responses` and `openai/v1/conversations` only, `agent_reference` = evaluated version. Anything else: `404 AGENT_PATH_NOT_ALLOWED` |
-| `project-inbound` | project API policy | project rate limit, correlation ID (caller's `x-correlation-id`, else its `traceparent` trace ID, else the request ID), managed identity |
+| `project-inbound` | project API policy | project rate limit per caller, Foundry sign-in (APIM's managed identity, or the caller's forwarded Foundry token when the caller sent a Foundry token), correlation ID (caller's `x-correlation-id`, else its `traceparent` trace ID, else the request ID), managed identity |
 | `project-outbound` | project API policy, project model API policy | correlation ID on the response |
 | `model-api-caller` | project model API policy (project repository's use-case onboarding) | only the project's Foundry identity (token claim `xms_mirid`; tenant from named value `gateway-tenant-id`) |
 | `model-api-route` | project model API policy, after its routing table | global kill switch `ks-gateway-all` (503), 404 `MODEL_NOT_ALLOWED`, model kill switch, token limit, backend, managed identity |
 | `model-content-safety` | project model API policy, after `model-api-route` | Azure AI Content Safety on the prompt (403 if flagged), settings per model (model, else project, else platform defaults), see [Content safety](#content-safety) |
-| `tool-caller` | tool API policy (project repository's use-case onboarding), first | only the identities of the projects the tool is shared with (owner and `shared_with`, token claim `xms_mirid`, `401 CALLER_NOT_ALLOWED`); removes the caller's token so it never reaches the tool |
-| `tool-route` | tool API policy, after `tool-caller` | global kill switch and the tool's `ks-tool-<project>-<tool>` (503), calls per minute per calling project, answers MCP `tools/call` for any tool the owner didn't expose itself, with a tool error `TOOL_NOT_ALLOWED` (MCP result `isError: true`); the server is never called; responses stream through unbuffered |
+| `tool-caller` | tool API policy (project repository's tool-deploy), first | only an **agent** whose own identity holds the tool's role: a token for the agent app (named value `agents-app-id`; Foundry connection authType `AgenticIdentityToken`) whose `roles` hold `tool.<project>.<tool>` or `tool.<project>.all`, else `401` (no such token) or `403 CALLER_NOT_ALLOWED`; removes the caller's token so it never reaches the tool |
+| `tool-route` | tool API policy, after `tool-caller` | global kill switch and the tool's `ks-tool-<project>-<tool>` (503), calls per minute per calling agent, answers MCP `tools/call` for any tool the owner didn't expose itself, with a tool error `TOOL_NOT_ALLOWED` (MCP result `isError: true`); the server is never called; responses stream through unbuffered |
 
 The project model API policy keeps only its routing table (allowed models with their kill switch, token limits,
 backend and deployment).
@@ -555,7 +595,7 @@ W3C correlation, and logs no headers or bodies):
 | Hop | Fragment | Dimensions |
 |---|---|---|
 | model call | `model-api-route` | `Project`, `Model`, `Hop`=`model` |
-| agent call (Responses) | `agent-route` | `Project`, `Agent`, `Subscription ID` (consumer), `Hop`=`agent` |
+| agent call (Responses) | `agent-route` | `Project`, `Agent`, `Caller` (token object ID), `Hop`=`agent` |
 
 Metric names: `Prompt Tokens`, `Completion Tokens`, `Total Tokens`, plus the cached, reasoning and audio token
 counts the model reports. They are emitted for both agent kinds (prompt and hosted). Use them for showback per
@@ -582,7 +622,7 @@ the same policies, per project and per model, and adds what the import doesn't h
 | Token limit / quota (`llm-token-limit`) | one per API | per project and model, shares checked against the model's capacity |
 | Token metrics (`llm-emit-token-metric`) | per API | per project/model and per project/agent/consumer |
 | Content safety (`llm-content-safety`) | one setting per API | platform default + stricter per project/model; checks the latest user message (see above) |
-| Kill switches, registry, catalog, agent APIs | – | global/model/agent switches, `model-meta-*`, catalog page, transparent agent APIs |
+| Kill switches, registry, catalog, agent APIs | – | global/model/agent switches, `model-meta-*`, catalog page (API `model-catalog`), transparent agent APIs |
 | How | portal wizard, by hand | Git and pipelines, per environment |
 
 Answer checks (`enforce-on-completions`) are available per project, off by default (see Answer checks).
@@ -741,6 +781,15 @@ The change reaches the gateway within seconds. Anyone who can edit the APIM inst
   `apim-agents-3471ad developer portal`); self sign-up with email and password is off. Renew the app secret before
   it expires (November 2027). The sandbox portal (`apim-sbx-bbf0o`) shows the products to anonymous
   visitors too (`portal_anonymous: true`).
+- **Agent app (Entra), once per environment, before the gateway policy:** a tenant admin runs
+  `python3 scripts/setup_agents_app.py <env> <pipeline identity client ID>` and sets the printed client ID as
+  GitHub variable `AGENTS_APP_ID` (here in `model-<env>`, in the project repository in `agent-<env>`). It creates the
+  app registration `AI Gateway Agents (<env>)` (URI `api://ai-gateway-agents-<env>`, or `api://<client ID>` where
+  tenant policy requires it; callers can always use the scope `<client ID>/.default`; v2 tokens, scope
+  `access_as_user` with Azure CLI pre-authorized, **assignment required**), the role `agents.all`, and gives the
+  pipeline identity that role (smoke tests). The pipelines get **no Entra rights**: whoever runs the script owns the
+  app and creates the agent roles (project repository: `python3 scripts/agent_pipeline.py roles`). Who holds which agent role is decided
+  outside the pipelines: see the project repository's README, *Access to agents*.
 - **Shared policy fragments:** release the gateway policy to the environment (`gateway-policy-deployment`, stage of that environment) before the first project release there.
 
 ## Environments

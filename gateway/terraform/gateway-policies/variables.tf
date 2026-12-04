@@ -11,6 +11,16 @@ variable "tenant_id" {
   type        = string
 }
 
+variable "agents_app_id" {
+  description = "Client ID of the gateway's agent app (Entra; scripts/setup_agents_app.py): the audience of agent callers' tokens. GitHub variable AGENTS_APP_ID."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.agents_app_id))
+    error_message = "agents_app_id must be the agent app's client ID (a GUID): GitHub variable AGENTS_APP_ID, from scripts/setup_agents_app.py."
+  }
+}
+
 variable "apim_subscription_id" {
   description = "Subscription of the AI gateway (APIM). GitHub variable APIM_SUBSCRIPTION_ID."
   type        = string
@@ -54,4 +64,15 @@ variable "app_insights_resource_group" {
   description = "Its resource group. GitHub variable APP_INSIGHTS_RESOURCE_GROUP."
   type        = string
   default     = ""
+}
+
+variable "apim_identity_client_id" {
+  description = "Which managed identity APIM uses to call Foundry, Content Safety and tool backends: empty = its system-assigned identity (default); a client ID = that user-assigned identity, which must be attached to APIM and hold the same roles. GitHub variable APIM_IDENTITY_CLIENT_ID."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.apim_identity_client_id == "" || can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.apim_identity_client_id))
+    error_message = "apim_identity_client_id: empty (system-assigned identity) or the client ID (a GUID) of a user-assigned identity attached to APIM."
+  }
 }
