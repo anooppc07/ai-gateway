@@ -35,6 +35,9 @@ body:
       label: Provider
       options:
         - Azure OpenAI (Foundry Models sold by Azure)
+        - Azure Databricks
+        - Google
+        - Other provider (OpenAI-compatible endpoint)
     validations:
       required: true
   - type: dropdown
@@ -42,10 +45,12 @@ body:
     attributes:
       label: Model source
       description: >-
-        A model from the Foundry catalog, or one a team trained or fine-tuned on a separate training platform. A trained
-        model also needs the evidence at the end of this form.
+        A model from the Foundry catalog; a third-party provider's model connected through the gateway (for example
+        Google Gemini); or one a team trained or fine-tuned on a separate training platform. Connected and trained models
+        also need the sections at the end of this form.
       options:
         - Platform-provided (Foundry catalog)
+        - Third-party provider (connected)
         - Trained or fine-tuned by a team
     validations:
       required: true
@@ -157,30 +162,94 @@ body:
   - type: markdown
     attributes:
       value: |
-        ### Trained or fine-tuned models only
-        Leave this section empty for a Foundry catalog model. For a trained model, every field is required: the
-        platform onboards the finished model, and the evidence of how it was trained and tested comes with it. The
-        training itself stays on the training platform. Test data is never uploaded here: give an immutable,
-        versioned reference and its SHA-256, which the platform checks before each evaluation run.
+        ### Connected and trained models: hosting
+        Leave empty for a Foundry catalog model.
   - type: dropdown
     id: hosting
     attributes:
-      label: Hosting (trained models only)
+      label: Hosting (connected and trained models)
       description: >-
-        Where the trained model runs. Only a fine-tuned Azure OpenAI model deployed in the platform's hosting account is
-        supported today. Bring Your Own Weights in Foundry (preview) is the target pattern for other trained models and
-        isn't enabled yet; endpoints outside Foundry aren't an approved hosting pattern.
+        Where the model runs. A connected endpoint is called through the gateway like any platform model: agents use
+        <connection>/<model>, with the same kill switch, token limits and content safety. Bring Your Own Weights in
+        Foundry (preview) isn't enabled yet.
       options:
         - Fine-tuned Azure OpenAI model, deployed in the hosting account
+        - "Connected endpoint: Azure Databricks Model Serving"
+        - "Connected endpoint: Google Gemini API or Vertex AI"
+        - "Connected endpoint: other OpenAI-compatible endpoint"
         - Bring Your Own Weights in Foundry (preview)
-        - Endpoint outside Foundry
     validations:
       required: false
+  - type: markdown
+    attributes:
+      value: |
+        ### Connected endpoints only
+        A connected model runs outside the platform's Azure boundary: prompts and answers go to the provider. Model risk
+        reviews where the data is processed and the agreement that covers it. Keys are never put here: give the Key Vault
+        secret that holds the key.
+  - type: input
+    id: endpoint_url
+    attributes:
+      label: Endpoint base URL (connected endpoints only)
+      description: >-
+        The provider's OpenAI-compatible base URL, for example https://<workspace>.azuredatabricks.net/serving-endpoints
+        or https://generativelanguage.googleapis.com/v1beta/openai.
+    validations:
+      required: false
+  - type: input
+    id: provider_model
+    attributes:
+      label: Provider model ID (connected endpoints only)
+      description: >-
+        The model name the provider expects in requests, with its version or snapshot (for example gemini-2.5-flash-001,
+        or the Databricks serving endpoint name). An alias that the provider can move to a newer model is refused.
+    validations:
+      required: false
+  - type: dropdown
+    id: endpoint_auth
+    attributes:
+      label: Authentication to the endpoint (connected endpoints only)
+      options:
+        - Managed identity (Microsoft Entra; Azure Databricks)
+        - API key held in Key Vault
+    validations:
+      required: false
+  - type: input
+    id: key_secret
+    attributes:
+      label: Key Vault secret holding the key (connected endpoints with an API key only)
+      description: The secret's URI (https://<vault>.vault.azure.net/secrets/<name>). The gateway reads it with its managed identity.
+    validations:
+      required: false
+  - type: input
+    id: data_location
+    attributes:
+      label: Where prompts and answers are processed (connected endpoints only)
+      description: The provider's region or country, and whether data is retained (for example "EU, no retention").
+    validations:
+      required: false
+  - type: input
+    id: dpa_reference
+    attributes:
+      label: Data-processing agreement or vendor assessment (connected endpoints only)
+      description: The reference model risk checks before approving (contract, DPA or third-party risk assessment ID).
+    validations:
+      required: false
+  - type: markdown
+    attributes:
+      value: |
+        ### Trained or fine-tuned models only
+        Leave this section empty for catalog and third-party models. For a trained model, every field is required: the
+        platform onboards the finished model, and the evidence of how it was trained and tested comes with it. The
+        training itself stays on the training platform. Test data is never uploaded here: give an immutable,
+        versioned reference and its SHA-256, which the platform checks before each evaluation run.
   - type: input
     id: deployment_name
     attributes:
       label: Deployment name in the hosting account (trained models only)
-      description: The existing deployment of the fine-tuned model. The pipeline adopts it; it isn't recreated.
+      description: >-
+        For a fine-tuned Azure OpenAI model: its existing deployment, which the pipeline adopts (it isn't recreated).
+        Leave empty for a trained model on a connected endpoint.
       placeholder: ft-claims-classifier
     validations:
       required: false
