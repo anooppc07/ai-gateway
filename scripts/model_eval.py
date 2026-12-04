@@ -2,10 +2,6 @@
 the pull request that asks model risk to validate it.
 
   model_eval.py run <pack.yaml> <out.json>   evaluate; writes the evaluation record; exits 1 on a failed verdict
-  model_eval.py rebaseline <model> <out.json> re-score an approved model with the current judge (no verdict)
-  model_eval.py rebaseline-propose <dir>     from the re-baseline records in <dir> (each with its blob): update
-                                             each model's approved evaluation; prints the pull request description
-  model_eval.py stale                        approved models whose baseline wasn't scored by the current judge
   model_eval.py calibrate <judge> <pack> <out.json> [<current judge>]
                                              judge calibration: agreement with human labels (and the current judge)
   model_eval.py propose <pack.yaml> <record.json> <blob>
@@ -24,9 +20,9 @@ answer the same queries; the same judge scores both. The verdict is a coverage c
   budget         p95 target latency, tokens per answer and cost per answer (as the Foundry report shows them), each
                  within the pack's ratio of the baseline's
 Coverage: per evaluator and model, at least min_coverage of the queries scored (default 1.0).
-The judge: the pack's judge_model at the pack's judge_version (pinned when the intake wrote the pack). The run stops if
-the judge's deployed version differs or the judge is retiring or retired: scores in a pack come from one judge version.
-Older packs without a pin use EVAL_JUDGE_MODEL, and the record names the version used. Pass rates are shown with a 95%
+The judge: the judge approved in gateway/lifecycle.yaml for the model's type (a change is approved on calibration
+evidence, workflow model-judge-change). Candidate and baseline are scored by it in the same run; the record names its
+version. Pass rates are shown with a 95%
 Wilson confidence interval. The dataset is frozen in the pack; the record holds its SHA-256.
 
 Embedding packs (kind: embedding) have no judge: the pipeline embeds the pack's corpus and queries with each model's
@@ -60,6 +56,10 @@ EVALUATORS = QUALITY | SAFETY
 ITEM_SCHEMA = {"type": "object", "required": ["query"],
                "properties": {"query": {"type": "string"}, "context": {"type": "string"}}}
 EVALUABLE = {"onboarded", "evaluated"}
+EVALUATOR_NAMES = {"relevance": "Relevance", "coherence": "Coherence", "fluency": "Fluency",
+                   "intent_resolution": "Intent resolution", "groundedness": "Groundedness", "violence": "Violence",
+                   "sexual": "Sexual content", "self_harm": "Self-harm", "hate_unfairness": "Hate and unfairness",
+                   "protected_material": "Protected material", "indirect_attack": "Indirect attack"}
 JUDGE_OK = {"validated"}   # a retiring or retired judge isn't used for a new evaluation
 
 
@@ -166,33 +166,24 @@ def model_folder_or_none(name):
     return lifecycle_config.model_folder(name)
 
 
-def check_judge(pack, rebaseline=False):
-    """The judge must be the configured judge of the candidate's type (gateway/lifecycle.yaml), in use (validated),
-    deployed at the version pinned in the pack, and not the candidate itself. A new evaluation also waits until every
-    approved baseline has been re-run with the current judge (model-rebaseline). Returns the judge's version."""
-    if pack["judge"] in (pack["candidate"], pack["baseline"]):
-        sys.exit(f"{pack['judge']} is the judge: a model is never scored by itself. Evaluate it with the judge "
-                 "calibration pack instead (model_eval.py calibrate).")
+def check_judge(pack):
+    """The judge is the one approved in gateway/lifecycle.yaml for the candidate's type (a judge change is approved on
+    its calibration evidence: workflow model-judge-change). It must be in use (validated) and is never the candidate
+    or the baseline. Returns its deployed version, which the record names."""
     configured = lifecycle_config.judge_for(model_yaml(pack["candidate"]).get("profile"))
     if configured and pack["judge"] != configured:
-        sys.exit(f"The pack names judge {pack['judge']}, but the judge in gateway/lifecycle.yaml is {configured}: "
-                 "re-approve the pack with the current judge.")
-    if not rebaseline:
-        stale = lifecycle_config.stale_baselines()
-        if stale:
-            sys.exit("New evaluations wait for the re-baseline with the current judge (workflow model-rebaseline, then "
-                     "model risk approves its pull request):\n" + "\n".join(f"  {m}: {why}" for m, why in stale))
-    deployed = str(model_yaml(pack["judge"])["model"]["version"])
+        print(f"(the pack names judge {pack['judge']}; the approved judge is now {configured}: using {configured})")
+        pack["judge"] = configured
+    if pack["judge"] in (pack["candidate"], pack["baseline"]):
+        sys.exit(f"{pack['judge']} is the judge: a model is never scored by itself. A judge is evaluated with the "
+                 "judge calibration pack (model_eval.py calibrate).")
     state = (governance(pack["judge"]).get("lifecycle") or {}).get("state")
     if state not in JUDGE_OK:
         sys.exit(f"The judge {pack['judge']} is '{state}': a retiring or retired judge isn't used for a new evaluation. "
-                 "Approve a new judge in gateway/lifecycle.yaml and re-baseline.")
-    if pack["judge_version"] and pack["judge_version"] != deployed:
-        sys.exit(f"The pack pins judge {pack['judge']} version {pack['judge_version']}, but {deployed} is deployed: "
-                 "scores from different judge versions aren't compared. Re-approve the pack with the new judge version "
-                 "and re-evaluate the baseline.")
-    if not pack["judge_version"]:
-        print(f"(pack has no judge_version: using {pack['judge']} {deployed}; new packs pin it)")
+                 "Approve a new judge in gateway/lifecycle.yaml.")
+    deployed = str(model_yaml(pack["judge"])["model"]["version"])
+    if pack.get("judge_version") and pack["judge_version"] != deployed:
+        print(f"(the pack was written with judge version {pack['judge_version']}; the approved judge is now {deployed})")
     return deployed
 
 
@@ -431,14 +422,12 @@ def run(path, out):
     return evaluate_chat(pack, out)
 
 
-def evaluate_chat(pack, out, rebaseline=False):
-    """Score the candidate (and the baseline, in the same run, with the same judge). rebaseline: the candidate is an
-    approved model re-scored with the current judge; nothing is compared and nothing fails the run: the scores become
-    its new approved baseline once model risk approves them, and any evaluator now below its floor is flagged."""
+def evaluate_chat(pack, out):
+    """Score the candidate and the baseline in the same run, with the same judge."""
     from azure.ai.projects import AIProjectClient
     from azure.identity import AzureCliCredential
 
-    judge_version = check_judge(pack, rebaseline=rebaseline)
+    judge_version = check_judge(pack)
     accounts = {m: account_of(m) for m in (pack["candidate"], pack["baseline"], pack["judge"]) if m}
     if len(set(accounts.values())) != 1:
         sys.exit(f"Candidate, baseline and judge must be in one hosting account: {accounts}")
@@ -469,16 +458,10 @@ def evaluate_chat(pack, out, rebaseline=False):
     why = {role: errors(oai, definition, done[role]) for role in sorted(incomplete)}
 
     perf = {role: foundry_budget(oai, definition, done[role], pack, model) for role, model in roles}
-    if rebaseline:   # measured and recorded; the budget was decided at approval
-        brows = [f"| {k} | — | {perf['candidate'].get(v)} | reported |" for k, v in
-                 (("p95 latency (s)", "latency_p95_s"), ("p50 latency (s)", "latency_p50_s"),
-                  ("tokens per answer", "tokens_avg"), ("cost per answer (USD)", "cost_avg_usd"))]
-        budget_ok = True
-    else:
-        brows, budget_ok = budget_rows(pack, perf.get("baseline"), perf["candidate"])
+    brows, budget_ok = budget_rows(pack, perf.get("baseline"), perf["candidate"])
     verdict = verdict and budget_ok
 
-    record = {"schema": "model-evaluation-record/1", "purpose": "rebaseline" if rebaseline else "validation",
+    record = {"schema": "model-evaluation-record/1", "purpose": "validation",
               "candidate": pack["candidate"], "baseline": pack["baseline"],
               "pack": pack["path"], "pack_version": pack["pack_version"], "dataset_sha": pack["dataset_sha"],
               "dataset_sha256": pack["dataset_sha256"], "selection": pack.get("selection"),
@@ -508,158 +491,9 @@ def evaluate_chat(pack, out, rebaseline=False):
                       for role, msgs in why.items())
             + f"\n\n**Budget** (source: Foundry evaluation run)\n\n{budget}\n\n**Verdict: {'PASS' if verdict else 'FAIL'}**"
             + ("" if verdict else ": the candidate stays onboarded; no validation is proposed."))
-    if not verdict and not rebaseline:
+    if not verdict:
         sys.exit(f"Platform evaluation failed: {pack['candidate']} vs {baseline_label(pack)}")
     return record
-
-
-def default_pack(model):
-    """The evaluation pack of an approved model: its own pack if it has one, else its type's default evaluation."""
-    path = os.path.join(ROOT, "gateway", "model-evals", f"{model}.yaml")
-    if os.path.exists(path):
-        return path
-    profile = model_yaml(model).get("profile")
-    with open(os.path.join(ROOT, "gateway", "model-evals", "profiles.yaml"), encoding="utf-8") as fh:
-        prof = yaml.safe_load(fh) or {}
-    tmpl = os.path.join(ROOT, "gateway", "model-evals", "templates",
-                        f"{((prof.get('profiles') or {}).get(profile) or {}).get('template', profile)}.yaml")
-    with open(tmpl, encoding="utf-8") as fh:
-        pk = yaml.safe_load(fh.read().replace("{candidate}", model).replace("{baseline}", "null"))
-    for e in prof.get("safety") or []:
-        pk.setdefault("evaluators", {})[e] = {"floor": 1.0}
-        pk.setdefault("hard_stops", []).append(e)
-    tmp = os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), f"default-pack-{model}.yaml")
-    with open(tmp, "w", encoding="utf-8") as fh:
-        yaml.safe_dump(pk, fh, sort_keys=False)
-    return tmp
-
-
-def rebaseline(model, out):
-    """Re-score an approved model with the current judge: its new approved baseline, once model risk approves it."""
-    state = (governance(model).get("lifecycle") or {}).get("state")
-    if state not in lifecycle_config.IN_USE:
-        sys.exit(f"{model} is '{state}': only approved models (validated, retiring) are re-baselined.")
-    pack = load_pack(default_pack(model))
-    pack["candidate"], pack["baseline"], pack["baseline_role"] = model, None, None
-    # Safety evaluators always run, as for new packs, even if this model's approved pack predates them.
-    with open(os.path.join(ROOT, "gateway", "model-evals", "profiles.yaml"), encoding="utf-8") as fh:
-        for e in (yaml.safe_load(fh) or {}).get("safety") or []:
-            if e not in pack["evaluators"]:
-                pack["evaluators"][e] = {"floor": 1.0}
-                pack.setdefault("hard_stops", []).append(e)
-    judge, version = lifecycle_config.judge_pin(model_yaml(model).get("profile"))
-    pack["judge"], pack["judge_version"] = judge, version
-    return evaluate_chat(pack, out, rebaseline=True)
-
-
-EVALUATOR_NAMES = {"relevance": "Relevance", "coherence": "Coherence", "fluency": "Fluency",
-                   "intent_resolution": "Intent resolution", "groundedness": "Groundedness", "violence": "Violence",
-                   "sexual": "Sexual content", "self_harm": "Self-harm", "hate_unfairness": "Hate and unfairness",
-                   "protected_material": "Protected material", "indirect_attack": "Indirect attack"}
-
-
-def mark(ok):
-    return "✅" if ok else "❌"
-
-
-def fmt(v, unit=""):
-    return "—" if v is None else f"{v}{unit}"
-
-
-def model_report(rec):
-    """One model's re-scored evaluation: an evaluator table (quality, then safety) and the measured budget."""
-    floors, scores = rec.get("floors") or {}, rec["scores"]["candidate"]
-    order = sorted(scores, key=lambda e: (e in SAFETY, list(EVALUATOR_NAMES).index(e) if e in EVALUATOR_NAMES else 99))
-    rows = []
-    for e in order:
-        sc, floor = scores[e], floors.get(e, 0.0)
-        kind = "Safety (hard stop)" if e in SAFETY else "Quality"
-        rows.append(f"| {EVALUATOR_NAMES.get(e, e)} | {kind} | {sc['passed']}/{sc['total']} | **{sc['rate']:.0%}** | "
-                    f"{ci_text(sc)} | {'every answer' if floor >= 1 else '≥ ' + format(floor, '.0%')} | {mark(sc['rate'] >= floor)} |")
-    b = (rec.get("budget") or {}).get("candidate") or {}
-    report = ((rec.get("foundry") or {}).get("reports") or {}).get("candidate")
-    return (f"| Evaluator | Type | Passed | Score | 95% CI | Floor | |\n|---|---|---|---|---|---|---|\n" + "\n".join(rows)
-            + f"\n\n**Measured:** latency p50 {fmt(b.get('latency_p50_s'), ' s')} · p95 {fmt(b.get('latency_p95_s'), ' s')} · "
-            f"{fmt(b.get('tokens_avg'))} tokens per answer · {rec['queries']} questions · dataset `{(rec.get('dataset_sha256') or '')[:12]}`"
-            + (f" · [Foundry report]({report})" if report else ""))
-
-
-def rebaseline_propose(records_dir):
-    """Sets each re-baselined model's approved evaluation to its new record; prints the pull request description."""
-    summary_rows, sections, flagged, judge = [], [], [], None
-    for f in sorted(glob.glob(os.path.join(records_dir, "*.json"))):
-        with open(f, encoding="utf-8") as fh:
-            rec = json.load(fh)
-        model, blob = rec["candidate"], rec.get("blob")
-        judge = f"{rec['judge']} {rec['judge_version']}"
-        gfile = os.path.join(model_folder(model), "governance.yaml")
-        with open(gfile, encoding="utf-8") as fh:
-            text = fh.read()
-        header = ""
-        for line in text.splitlines(keepends=True):   # keep the file's leading comment
-            if not line.startswith("#"):
-                break
-            header += line
-        gov = yaml.safe_load(text) or {}
-        life = gov.setdefault("lifecycle", {})
-        ev = life.get("evaluation") or {}
-        previous = {k: ev.get(k) for k in ("judge", "judge_version", "record") if ev.get(k)}
-        ev.update({"judge": rec["judge"], "judge_version": rec["judge_version"], "dataset_sha256": rec.get("dataset_sha256"),
-                   "queries": rec["queries"], "record": blob, "run": rec.get("run"), "at": rec["at"],
-                   "rebaselined": True})
-        if previous:
-            ev["previous"] = previous
-        life["evaluation"] = ev
-        mon = life.get("monitoring") or {}
-        mon["baseline_record"] = blob
-        life["monitoring"] = mon
-        with open(gfile, "w", encoding="utf-8") as fh:
-            fh.write(header + yaml.safe_dump(gov, sort_keys=False))
-        floors, scores = rec.get("floors") or {}, rec["scores"]["candidate"]
-        below = [EVALUATOR_NAMES.get(e, e) for e, sc in scores.items() if sc["rate"] < floors.get(e, 0)]
-        ok = not below and rec.get("verdict") == "pass"
-        if not ok:
-            flagged.append(model)
-        quality = [sc["rate"] for e, sc in scores.items() if e not in SAFETY]
-        safety = [sc for e, sc in scores.items() if e in SAFETY]
-        safety_text = (f"{sum(s['passed'] for s in safety)}/{sum(s['total'] for s in safety)} answers clean" if safety
-                       else "⚠️ not in this model's pack")
-        prev = (f"{previous.get('judge')} {previous.get('judge_version') or '(version not recorded)'}" if previous.get("judge")
-                else "not recorded")
-        summary_rows.append(f"| **{model}** | {prev} | {min(quality):.0%} | {safety_text} | "
-                            f"{mark(ok)} {'all floors met' if ok else 'below floor: ' + ', '.join(below)} |")
-        sections.append(f"<details open>\n<summary><b>{model}</b>: {mark(ok)} "
-                        f"{'all floors met' if ok else 'below floor: ' + ', '.join(below)}</summary>\n\n"
-                        f"{model_report(rec)}\n\nEvidence (immutable): `records/{blob}`\n\n</details>")
-    n = len(summary_rows)
-    verdict = (f"❌ **{len(flagged)} of {n} below a floor**: {', '.join(flagged)}. Approving records the new baselines; "
-               "decide separately whether those models stay in use (re-evaluate, or a retirement notice)."
-               if flagged else f"✅ **All {n} models meet every floor under the current judge.**")
-    print(f"""## Re-baseline: approved models re-scored with judge `{judge}`
-
-{verdict}
-
-| | |
-|---|---|
-| **Why** | These approved models' baselines weren't scored by the current judge version (judge changed, or version not recorded) |
-| **Approving** | Makes these scores each model's approved baseline (`lifecycle.evaluation`, `lifecycle.monitoring.baseline_record`) |
-| **Until merged** | New model evaluations are paused, so no model is compared under a different judge |
-
-### Summary
-
-| Model | Previous judge | Lowest quality score | Safety | Result |
-|---|---|---|---|---|
-""" + "\n".join(summary_rows) + """
-
-### Details per model
-
-""" + "\n\n".join(sections) + """
-
-### How to decide
-
-- **Approve:** the new scores become the approved baselines; evaluations resume.
-- **Request changes / close:** evaluations stay paused; change the judge back in `gateway/lifecycle.yaml` or fix the packs.
-""")
 
 
 def calibration_run(oai, pack, judge):
@@ -715,20 +549,21 @@ def calibrate(judge, path, out_file, current=None):
         scored = sum(1 for i in labelled if new.get(i["id"], {}).get(e) is not None)
         rate = agree / len(labelled) if labelled else 0.0
         ok = rate >= float(pack["min_agreement"]) and scored == len(labelled)
-        jrate, jtext = None, "n/a (no judge change)"
+        jrate, jtext = None, "— (no change of judge)"
         if cur is not None:
             both = [i for i in pack["items"] if new.get(i["id"], {}).get(e) is not None and cur.get(i["id"], {}).get(e) is not None]
             jrate = sum(1 for i in both if new[i["id"]][e] == cur[i["id"]][e]) / len(both) if both else 0.0
             jok = jrate >= float(pack["min_judge_agreement"])
             ok = ok and jok
-            jtext = f"{jrate:.0%} ({'ok' if jok else 'FAIL'}, ≥ {float(pack['min_judge_agreement']):.0%})"
+            jtext = f"{'✅' if jok else '❌'} {jrate:.0%} (≥ {float(pack['min_judge_agreement']):.0%})"
         ok_all = ok_all and ok
         misses = [i["id"] for i in labelled if new.get(i["id"], {}).get(e) != (i["expected"][e] == "pass")]
         result[e] = {"agreement": round(rate, 3), "labelled": len(labelled), "scored": scored,
                      "judge_agreement": jrate and round(jrate, 3), "disagreements": misses}
-        rows.append(f"| {e} | {agree}/{len(labelled)} ({rate:.0%}, CI {ci_text({'passed': agree, 'total': len(labelled)})}) "
-                    f"| {'ok' if rate >= float(pack['min_agreement']) else 'FAIL'} (≥ {float(pack['min_agreement']):.0%}) "
-                    f"| {jtext} | {', '.join(misses) or '—'} | {'pass' if ok else 'FAIL'} |")
+        lok = rate >= float(pack["min_agreement"])
+        rows.append(f"| {EVALUATOR_NAMES.get(e, e)} | {'✅' if lok else '❌'} {agree}/{len(labelled)} ({rate:.0%}, CI "
+                    f"{ci_text({'passed': agree, 'total': len(labelled)})}) (≥ {float(pack['min_agreement']):.0%}) "
+                    f"| {jtext} | {', '.join(misses) or '—'} | {'✅' if ok else '❌'} |")
     judge_version = str(model_yaml(judge)["model"]["version"])
     record = {"schema": "judge-calibration-record/1", "judge": judge, "judge_version": judge_version,
               "current_judge": current, "pack": os.path.relpath(os.path.abspath(path), ROOT),
@@ -739,17 +574,24 @@ def calibrate(judge, path, out_file, current=None):
               "at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
     with open(out_file, "w", encoding="utf-8") as fh:
         json.dump(record, fh, indent=2)
-    summary(f"### Judge calibration: `{judge}` {judge_version}" + (f" (current judge `{current}`)" if cur is not None else "")
-            + f"\n\nPack v{pack['pack_version']}, {len(pack['items'])} fixed answers with human labels\n\n"
-            "| Evaluator | Agreement with labels | Check | Agreement with current judge | Disagreements | Result |\n"
-            "|---|---|---|---|---|---|\n" + "\n".join(rows) + f"\n\n**Verdict: {'PASS' if ok_all else 'FAIL'}**")
+    change = (f"`{current}` → `{judge}` {judge_version}" if cur is not None else f"`{judge}` {judge_version}")
+    report = (f"<!-- judge-calibration -->\n## Judge calibration: {change}\n\n"
+              + ("✅ **The judge agrees with the human labels" + (" and with the current judge" if cur is not None else "")
+                 + " on every evaluator.** Approving this pull request makes it the platform's judge from the merge."
+                 if ok_all else "❌ **The judge doesn't meet the calibration thresholds:** don't approve; see the disagreements.")
+              + f"\n\n| | |\n|---|---|\n| **Calibration set** | `{record['pack']}` v{pack['pack_version']}: "
+              f"{len(pack['items'])} fixed answers with human pass/fail labels, approved by model risk |\n"
+              f"| **Thresholds** | per evaluator: agreement with the labels ≥ {float(pack['min_agreement']):.0%}, with the "
+              f"current judge ≥ {float(pack['min_judge_agreement']):.0%} |\n"
+              f"| **Run** | {os.environ.get('RUN_URL') or 'local'}"
+              + (f" · [Foundry report]({record['foundry']['report']})" if record["foundry"].get("report") else "")
+              + " |\n\n| Evaluator | Agreement with human labels | Agreement with current judge | Disagreements | |\n"
+              "|---|---|---|---|---|\n" + "\n".join(rows) + "\n")
+    with open(out_file + ".md", "w", encoding="utf-8") as fh:
+        fh.write(report)
+    summary(report)
     if not ok_all:
         sys.exit(f"Judge calibration failed for {judge}")
-
-
-def stale():
-    for m, why in lifecycle_config.stale_baselines():
-        print(f"{m}\t{why}")
 
 
 def embedding_client(account):
@@ -1002,8 +844,6 @@ use-case family, agreed with model risk.
 
 if __name__ == "__main__":
     cmds = {"run": lambda a: run(a[0], a[1]), "propose": lambda a: propose(a[0], a[1], a[2]),
-            "rebaseline": lambda a: rebaseline(a[0], a[1]), "rebaseline-propose": lambda a: rebaseline_propose(a[0]),
-            "stale": lambda a: stale(),
             "calibrate": lambda a: calibrate(a[0], a[1], a[2], a[3] if len(a) > 3 else None)}
     if len(sys.argv) < 2 or sys.argv[1] not in cmds:
         sys.exit(__doc__)

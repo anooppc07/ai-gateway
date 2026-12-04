@@ -8,10 +8,10 @@ retirement:
 
 evaluation:
   # The judge model scores AI-assisted evaluators of chat models (embedding models have no judge). It must be a
-  # validated model, and it is never used to evaluate itself. A pull request that changes it runs the judge
-  # calibration pack (gateway/model-evals/judge-calibration.yaml) on the new judge; once merged, every validated
-  # model's approved baseline is re-run with the new judge (model-rebaseline), and new evaluations wait until model
-  # risk approves the new baselines.
+  # validated model, and it is never used to evaluate itself. A pull request that changes it (or the judge's version
+  # in its model.yaml) runs the approved judge calibration pack (gateway/model-evals/judge-calibration.yaml) on the
+  # new and the current judge and posts the result on the pull request; model risk approves it, and from the merge
+  # the platform uses the new judge.
   judge:
     default: gpt-5.1
     profiles: {}              # optional, per model type: e.g. reasoning: <model>; embedding models have no judge
