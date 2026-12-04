@@ -1,0 +1,24 @@
+# Onboarded from intake issue #46. Owned by the AI platform (CODEOWNERS); the governance record is
+# governance.yaml, owned by model risk.
+name: text-embedding-3-small
+api: embeddings
+status: active
+purpose: serving
+profile: embedding
+owner: anooppc07
+model:
+  format: OpenAI
+  name: text-embedding-3-small
+  version: '1'
+deployment:
+  name: text-embedding-3-small
+  sku: GlobalStandard
+  capacity: 20
+  version_upgrade: NoAutoUpgrade
+  existing: false
+source: platform
+guardrail: Microsoft.DefaultV2
+docs_file: docs.md
+tests_file: tests.yaml
+embedding:
+  dimensions: 1536

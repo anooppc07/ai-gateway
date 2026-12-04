@@ -1,0 +1,88 @@
+# Platform evaluation pack: text-embedding-3-small against fixed thresholds (the first model of its type). Written by intake #46 from the
+# embedding template (default evaluation for the model type); model risk approves it in the onboarding pull request.
+# A change to it is a new pack version (bump pack_version), approved by model risk. The dataset is frozen:
+# the evaluation record holds its SHA-256, and judge_version pins the judge.
+kind: embedding
+candidate: text-embedding-3-small
+baseline: null
+pack_version: 1
+expect_dimensions: 1536
+recall:
+  k: 3
+  floor: 0.8
+margin: 0.1
+budget:
+  max_latency_p95_ratio: 1.5
+  max_tokens_ratio: 1.5
+  max_latency_p95_s: 3
+  max_tokens_avg: 200
+corpus:
+- id: apim
+  text: An API gateway sits in front of backend services. It authenticates callers, applies rate limits and routes each request
+    to the right backend.
+- id: pin
+  text: Pinning a model version means the deployment keeps the same version until someone changes it on purpose, so answers
+    don't change unexpectedly.
+- id: mi
+  text: A managed identity lets an Azure service sign in to other Azure services without storing passwords or keys in code.
+- id: rollback
+  text: To roll back a release, redeploy the last known good version, confirm health checks pass, then investigate the failed
+    version.
+- id: precision
+  text: Precision is the share of predicted positives that are correct; recall is the share of actual positives that were
+    found.
+- id: token
+  text: Language models read and write text as tokens, small pieces of words. Prices and limits are counted in tokens.
+- id: kv
+  text: Azure Key Vault stores secrets, keys and certificates; applications read them at run time with their identity.
+- id: zerotrust
+  text: 'Zero trust means never trusting a request because of where it comes from: every request is verified, with least privilege.'
+- id: latency
+  text: Latency is how long one request takes; throughput is how many requests a system handles per second.
+- id: embed
+  text: An embedding turns text into a vector of numbers so that texts with similar meaning are close together.
+- id: worm
+  text: Immutable storage with a time-based retention policy keeps records that can't be changed or deleted until the period
+    ends.
+- id: retire
+  text: When a model version is retired by its provider, calls to it fail, so applications must move to a replacement before
+    the date.
+dataset:
+- query: How does a gateway decide which backend gets a request?
+  relevant:
+  - apim
+- query: Why should production keep the same model version?
+  relevant:
+  - pin
+- query: How can a service authenticate without a password in its code?
+  relevant:
+  - mi
+- query: What steps undo a bad deployment?
+  relevant:
+  - rollback
+- query: Difference between precision and recall
+  relevant:
+  - precision
+- query: What unit are LLM prices counted in?
+  relevant:
+  - token
+- query: Where should an app keep its API keys?
+  relevant:
+  - kv
+- query: What does verify every request with least privilege mean?
+  relevant:
+  - zerotrust
+- query: Requests per second versus time per request
+  relevant:
+  - latency
+- query: How is text represented for semantic search?
+  relevant:
+  - embed
+- query: How do we keep audit records that nobody can alter?
+  relevant:
+  - worm
+- query: What happens to calls after a model is withdrawn?
+  relevant:
+  - retire
+selection: default evaluation for the model type
+baseline_role: null
