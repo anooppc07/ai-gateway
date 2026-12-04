@@ -14,7 +14,7 @@ on:
   pull_request:
     paths: ["gateway/lifecycle.yaml", "gateway/model-evals/judge-calibration.yaml"]
   push:
-    branches: [main]
+    branches: [main, feature/llmops-integration]   # integration: the branch under test (a new workflow can't be started by hand until it is on main)
     paths: ["gateway/lifecycle.yaml", "gateway/foundry-accounts/*/models/*/model.yaml"]
   workflow_dispatch:
     inputs:
@@ -121,7 +121,7 @@ jobs:
           git commit -q --author "${{ github.actor }} <${{ github.actor_id }}+${{ github.actor }}@users.noreply.github.com>" \
             -m "Re-baseline approved models with the current judge (run ${{ github.run_id }})"
           git push -q -u origin "$branch"
-          base=main; [ "${{ github.event_name }}" = workflow_dispatch ] && base="${{ github.ref_name }}"
+          base="${{ github.ref_name }}"   # the branch it ran on: main, or the branch under test
           url=$(gh pr create --base "$base" --head "$branch" --title "Re-baseline approved models with the current judge" --body-file pr.md)
           gh workflow run ci.yml --ref "$branch"
           echo "Re-baseline pull request: $url" >> "$GITHUB_STEP_SUMMARY"
