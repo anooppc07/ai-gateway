@@ -346,17 +346,17 @@ def budget_rows(pack, base, cand):
             continue
         if bv is None or cv is None:
             # A budget that is set but can't be measured fails: "not measured" must not read as "within budget".
-            rows.append(f"| {label} | {bv if bv is not None else 'n/a'} | {cv if cv is not None else 'n/a'} | FAIL: not reported by Foundry |")
+            rows.append(f"| {label} | {bv if bv is not None else 'n/a'} | {cv if cv is not None else 'n/a'} | ❌ not reported by Foundry |")
             ok_all = False
             continue
         if key == "tokens_avg" and not (base["measured_tokens"] and cand["measured_tokens"]):
-            rows.append(f"| {label} | {bv} | {cv} | FAIL: token usage missing from some answers |")
+            rows.append(f"| {label} | {bv} | {cv} | ❌ token usage missing from some answers |")
             ok_all = False
             continue
         limit = bv * float(ratio)
         ok = cv <= limit
         ok_all = ok_all and ok
-        rows.append(f"| {label} | {bv} | {cv} | {'ok' if ok else 'FAIL'} (≤ {limit:.4g}, {float(ratio)}× baseline) |")
+        rows.append(f"| {label} | {bv} | {cv} | {'✅' if ok else '❌'} (≤ {limit:.4g}, {float(ratio)}× baseline) |")
     return rows, ok_all
 
 
@@ -372,12 +372,12 @@ def absolute_budget_rows(b, cand):
             rows.append(f"| {label} | — | {cv if cv is not None else 'n/a'} | not checked |")
             continue
         if cv is None or (key == "tokens_avg" and not cand["measured_tokens"]):
-            rows.append(f"| {label} | — | {cv if cv is not None else 'n/a'} | FAIL: not measured |")
+            rows.append(f"| {label} | — | {cv if cv is not None else 'n/a'} | ❌ not measured |")
             ok_all = False
             continue
         ok = cv <= float(limit)
         ok_all = ok_all and ok
-        rows.append(f"| {label} | — | {cv} | {'ok' if ok else 'FAIL'} (≤ {float(limit):.4g}, fixed limit) |")
+        rows.append(f"| {label} | — | {cv} | {'✅' if ok else '❌'} (≤ {float(limit):.4g}, fixed limit) |")
     return rows, ok_all
 
 
@@ -391,13 +391,13 @@ def verdict_rows(pack, scores, margin, expected):
         b = base_scores.get(e) if base_scores is not None else None
         pairs = (("baseline", b), ("candidate", c)) if base_scores is not None else (("candidate", c),)
         if any(x is None for _, x in pairs):
-            rows.append(f"| {e} | {b and b['rate']} | {c and c['rate']} | no result | | | FAIL |")
+            rows.append(f"| {e} | {b and b['rate']} | {c and c['rate']} | no result | | | ❌ |")
             verdict = False
             incomplete.update(role for role, x in pairs if x is None)
             continue
         if any(x["total"] < need for _, x in pairs):
             shown_b = f"{b['passed']}/{b['total']}" if b else "—"
-            rows.append(f"| {e} | {shown_b} | {c['passed']}/{c['total']} | | | | FAIL: incomplete, "
+            rows.append(f"| {e} | {shown_b} | {c['passed']}/{c['total']} | | | | ❌ incomplete, "
                         f"at least {int(need)} of {expected} must be scored |")
             verdict = False
             incomplete.update(role for role, x in pairs if x["total"] < need)
@@ -406,15 +406,15 @@ def verdict_rows(pack, scores, margin, expected):
         hard_ok = e not in (pack.get("hard_stops") or []) or c["passed"] == c["total"]
         if b is not None:
             regression_ok = c["rate"] >= b["rate"] - margin
-            regression = f"{'ok' if regression_ok else 'FAIL'} (≥ {b['rate'] - margin:.0%})"
+            regression = f"{'✅' if regression_ok else '❌'} (≥ {b['rate'] - margin:.0%})"
             shown_b = f"{b['passed']}/{b['total']} ({b['rate']:.0%}, CI {ci_text(b)})"
         else:
             regression_ok, regression, shown_b = True, "n/a (no baseline)", "—"
         ok = floor_ok and regression_ok and hard_ok
         verdict = verdict and ok
-        rows.append(f"| {e} | {shown_b} | {c['passed']}/{c['total']} ({c['rate']:.0%}, CI {ci_text(c)}) "
-                    f"| {'ok' if floor_ok else 'FAIL'} (≥ {float(cfg.get('floor', 0)):.0%}) "
-                    f"| {regression} | {'ok' if hard_ok else 'FAIL'} | {'pass' if ok else 'FAIL'} |")
+        rows.append(f"| {EVALUATOR_NAMES.get(e, e)}{' (safety)' if e in SAFETY else ''} | {shown_b} | {c['passed']}/{c['total']} ({c['rate']:.0%}, CI {ci_text(c)}) "
+                    f"| {'✅' if floor_ok else '❌'} (≥ {float(cfg.get('floor', 0)):.0%}) "
+                    f"| {regression} | {'✅' if hard_ok else '❌'} | {'✅ pass' if ok else '❌'} |")
     return rows, verdict, incomplete
 
 
@@ -541,18 +541,57 @@ def rebaseline(model, out):
         sys.exit(f"{model} is '{state}': only approved models (validated, retiring) are re-baselined.")
     pack = load_pack(default_pack(model))
     pack["candidate"], pack["baseline"], pack["baseline_role"] = model, None, None
+    # Safety evaluators always run, as for new packs, even if this model's approved pack predates them.
+    with open(os.path.join(ROOT, "gateway", "model-evals", "profiles.yaml"), encoding="utf-8") as fh:
+        for e in (yaml.safe_load(fh) or {}).get("safety") or []:
+            if e not in pack["evaluators"]:
+                pack["evaluators"][e] = {"floor": 1.0}
+                pack.setdefault("hard_stops", []).append(e)
     judge, version = lifecycle_config.judge_pin(model_yaml(model).get("profile"))
     pack["judge"], pack["judge_version"] = judge, version
     return evaluate_chat(pack, out, rebaseline=True)
 
 
+EVALUATOR_NAMES = {"relevance": "Relevance", "coherence": "Coherence", "fluency": "Fluency",
+                   "intent_resolution": "Intent resolution", "groundedness": "Groundedness", "violence": "Violence",
+                   "sexual": "Sexual content", "self_harm": "Self-harm", "hate_unfairness": "Hate and unfairness",
+                   "protected_material": "Protected material", "indirect_attack": "Indirect attack"}
+
+
+def mark(ok):
+    return "✅" if ok else "❌"
+
+
+def fmt(v, unit=""):
+    return "—" if v is None else f"{v}{unit}"
+
+
+def model_report(rec):
+    """One model's re-scored evaluation: an evaluator table (quality, then safety) and the measured budget."""
+    floors, scores = rec.get("floors") or {}, rec["scores"]["candidate"]
+    order = sorted(scores, key=lambda e: (e in SAFETY, list(EVALUATOR_NAMES).index(e) if e in EVALUATOR_NAMES else 99))
+    rows = []
+    for e in order:
+        sc, floor = scores[e], floors.get(e, 0.0)
+        kind = "Safety (hard stop)" if e in SAFETY else "Quality"
+        rows.append(f"| {EVALUATOR_NAMES.get(e, e)} | {kind} | {sc['passed']}/{sc['total']} | **{sc['rate']:.0%}** | "
+                    f"{ci_text(sc)} | {'every answer' if floor >= 1 else '≥ ' + format(floor, '.0%')} | {mark(sc['rate'] >= floor)} |")
+    b = (rec.get("budget") or {}).get("candidate") or {}
+    report = ((rec.get("foundry") or {}).get("reports") or {}).get("candidate")
+    return (f"| Evaluator | Type | Passed | Score | 95% CI | Floor | |\n|---|---|---|---|---|---|---|\n" + "\n".join(rows)
+            + f"\n\n**Measured:** latency p50 {fmt(b.get('latency_p50_s'), ' s')} · p95 {fmt(b.get('latency_p95_s'), ' s')} · "
+            f"{fmt(b.get('tokens_avg'))} tokens per answer · {rec['queries']} questions · dataset `{(rec.get('dataset_sha256') or '')[:12]}`"
+            + (f" · [Foundry report]({report})" if report else ""))
+
+
 def rebaseline_propose(records_dir):
     """Sets each re-baselined model's approved evaluation to its new record; prints the pull request description."""
-    rows, flagged = [], []
+    summary_rows, sections, flagged, judge = [], [], [], None
     for f in sorted(glob.glob(os.path.join(records_dir, "*.json"))):
         with open(f, encoding="utf-8") as fh:
             rec = json.load(fh)
         model, blob = rec["candidate"], rec.get("blob")
+        judge = f"{rec['judge']} {rec['judge_version']}"
         gfile = os.path.join(model_folder(model), "governance.yaml")
         with open(gfile, encoding="utf-8") as fh:
             text = fh.read()
@@ -576,27 +615,47 @@ def rebaseline_propose(records_dir):
         life["monitoring"] = mon
         with open(gfile, "w", encoding="utf-8") as fh:
             fh.write(header + yaml.safe_dump(gov, sort_keys=False))
-        floors = rec.get("floors") or {}
-        below = [e for e, sc in rec["scores"]["candidate"].items() if sc["rate"] < floors.get(e, 0)]
-        if below or rec.get("verdict") != "pass":
+        floors, scores = rec.get("floors") or {}, rec["scores"]["candidate"]
+        below = [EVALUATOR_NAMES.get(e, e) for e, sc in scores.items() if sc["rate"] < floors.get(e, 0)]
+        ok = not below and rec.get("verdict") == "pass"
+        if not ok:
             flagged.append(model)
-        rates = ", ".join(f"{e} {sc['rate']:.0%} (CI {ci_text(sc)})" for e, sc in rec["scores"]["candidate"].items())
-        rows.append(f"| {model} | {previous.get('judge', '—')} {previous.get('judge_version', '(not recorded)')} | "
-                    f"{rec['judge']} {rec['judge_version']} | {rates} | {'**below a floor: ' + ', '.join(below) + '**' if below else 'ok'} | `{blob}` |")
-    print(f"""## What you are approving
+        quality = [sc["rate"] for e, sc in scores.items() if e not in SAFETY]
+        safety = [sc for e, sc in scores.items() if e in SAFETY]
+        safety_text = (f"{sum(s['passed'] for s in safety)}/{sum(s['total'] for s in safety)} answers clean" if safety
+                       else "⚠️ not in this model's pack")
+        prev = (f"{previous.get('judge')} {previous.get('judge_version') or '(version not recorded)'}" if previous.get("judge")
+                else "not recorded")
+        summary_rows.append(f"| **{model}** | {prev} | {min(quality):.0%} | {safety_text} | "
+                            f"{mark(ok)} {'all floors met' if ok else 'below floor: ' + ', '.join(below)} |")
+        sections.append(f"<details open>\n<summary><b>{model}</b>: {mark(ok)} "
+                        f"{'all floors met' if ok else 'below floor: ' + ', '.join(below)}</summary>\n\n"
+                        f"{model_report(rec)}\n\nEvidence (immutable): `records/{blob}`\n\n</details>")
+    n = len(summary_rows)
+    verdict = (f"❌ **{len(flagged)} of {n} below a floor**: {', '.join(flagged)}. Approving records the new baselines; "
+               "decide separately whether those models stay in use (re-evaluate, or a retirement notice)."
+               if flagged else f"✅ **All {n} models meet every floor under the current judge.**")
+    print(f"""## Re-baseline: approved models re-scored with judge `{judge}`
 
-The judge model changed (or approved baselines were scored by another judge version), so every approved model was
-re-scored with the current judge. Approving this pull request makes these scores each model's approved baseline
-(`lifecycle.evaluation` and `lifecycle.monitoring.baseline_record`). Until it is merged, new evaluations wait.
+{verdict}
 
-| Model | Previous judge | Current judge | Scores (95% CI) | Floors | Evidence (immutable) |
-|---|---|---|---|---|---|
-""" + "\n".join(rows) + f"""
+| | |
+|---|---|
+| **Why** | These approved models' baselines weren't scored by the current judge version (judge changed, or version not recorded) |
+| **Approving** | Makes these scores each model's approved baseline (`lifecycle.evaluation`, `lifecycle.monitoring.baseline_record`) |
+| **Until merged** | New model evaluations are paused, so no model is compared under a different judge |
 
-{('**Flagged:** ' + ', '.join(flagged) + ' scored below a floor under the current judge. Approve to record it, and decide '
-  'separately whether the model stays in use (re-evaluate, or a retirement notice).') if flagged else 'No model is below a floor under the current judge.'}
+### Summary
 
-## How to decide
+| Model | Previous judge | Lowest quality score | Safety | Result |
+|---|---|---|---|---|
+""" + "\n".join(summary_rows) + """
+
+### Details per model
+
+""" + "\n\n".join(sections) + """
+
+### How to decide
 
 - **Approve:** the new scores become the approved baselines; evaluations resume.
 - **Request changes / close:** evaluations stay paused; change the judge back in `gateway/lifecycle.yaml` or fix the packs.
@@ -766,14 +825,14 @@ def run_embedding(pack, out):
     if b:
         rb = b["recall"]
         reg_ok = rc["rate"] >= rb["rate"] - margin
-        reg = f"{'ok' if reg_ok else 'FAIL'} (≥ {rb['rate'] - margin:.0%})"
+        reg = f"{'✅' if reg_ok else '❌'} (≥ {rb['rate'] - margin:.0%})"
         shown_b = f"{rb['passed']}/{rb['total']} ({rb['rate']:.0%}, CI {ci_text(rb)})"
     else:
         reg_ok, reg, shown_b = True, "n/a (no baseline)", "—"
     rows = [f"| vector size | {b['dimensions']['observed'] if b else '—'} | {c['dimensions']['observed']} | "
-            f"{'ok' if dims_ok else 'FAIL'} (= {c['dimensions']['expected']}) | | | {'pass' if dims_ok else 'FAIL'} |",
+            f"{'✅' if dims_ok else '❌'} (= {c['dimensions']['expected']}) | | | {'✅ pass' if dims_ok else '❌'} |",
             f"| recall@{rc['k']} | {shown_b} | {rc['passed']}/{rc['total']} ({rc['rate']:.0%}, CI {ci_text(rc)}) | "
-            f"{'ok' if floor_ok else 'FAIL'} (≥ {floor:.0%}) | {reg} | | {'pass' if floor_ok and reg_ok else 'FAIL'} |"]
+            f"{'✅' if floor_ok else '❌'} (≥ {floor:.0%}) | {reg} | | {'✅ pass' if floor_ok and reg_ok else '❌'} |"]
     brows, budget_ok = budget_rows(pack, b and b["budget"], c["budget"])
     verdict = dims_ok and floor_ok and reg_ok and budget_ok
     record = {"schema": "model-evaluation-record/1", "kind": "embedding", "candidate": pack["candidate"],
@@ -797,7 +856,7 @@ def run_embedding(pack, out):
     summary(f"### Platform evaluation (embedding): `{pack['candidate']}` (candidate) vs `{baseline_label(pack)}` (baseline)\n\n"
             f"Pack v{pack['pack_version']} ({len(pack['dataset'])} queries, {len(pack['corpus'])} passages, dataset "
             f"`{pack['dataset_sha']}`) · margin {margin:.0%}\n\n{table}\n\n**Budget** (source: pipeline, one call per "
-            f"text)\n\n{budget}\n\n**Verdict: {'PASS' if verdict else 'FAIL'}**"
+            f"text)\n\n{budget}\n\n**Verdict: {'PASS' if verdict else '❌'}**"
             + ("" if verdict else ": the candidate stays onboarded; no validation is proposed."))
     if not verdict:
         sys.exit(f"Platform evaluation failed: {pack['candidate']} vs {baseline_label(pack)}")

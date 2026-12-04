@@ -14,4 +14,4 @@ evaluation:
   # risk approves the new baselines.
   judge:
     default: gpt-5.1
-    profiles: {}              # optional, per model type: e.g. reasoning: <model>
+    profiles: {}              # optional, per model type: e.g. reasoning: <model>; embedding models have no judge
