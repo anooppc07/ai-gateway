@@ -16,7 +16,7 @@ Findings, per model:
   notice-given    a retirement notice exists; its date must be before the provider's
   deprecated      the provider has deprecated it (lifecycleStatus Deprecating or Deprecated)
   unknown         no date found (not listed by the API, or no date recorded)
-The judge model (gateway/model-evals/profiles.yaml) is marked: it needs a replacement before it enters retiring.
+Settings (notice window, migration buffer) are in gateway/lifecycle.yaml. The judge model (evaluation.judge there) is marked: it needs a replacement before it enters retiring.
 
 Nothing is changed here: the workflow opens or updates one issue per model that needs action.
 """
@@ -29,9 +29,12 @@ import sys
 
 import yaml
 
+import lifecycle_config
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ACCOUNTS = os.path.join(ROOT, "gateway", "foundry-accounts")
-NOTICE_DAYS = 120   # the provider names a replacement 90-120 days before retirement
+NOTICE_DAYS = lifecycle_config.retirement("notice_days")              # gateway/lifecycle.yaml
+BUFFER_DAYS = lifecycle_config.retirement("migration_buffer_days")
 DEPRECATED = {"deprecating", "deprecated", "retired"}
 
 
@@ -40,11 +43,9 @@ def load(path):
         return yaml.safe_load(fh) or {}
 
 
-def judge_model():
-    try:
-        return (load(os.path.join(ROOT, "gateway", "model-evals", "profiles.yaml")).get("judge") or {}).get("model")
-    except FileNotFoundError:
-        return None
+def judge_models():
+    j = (lifecycle_config.settings().get("evaluation") or {}).get("judge") or {}
+    return {j.get("default"), *(j.get("profiles") or {}).values()} - {None}
 
 
 def az_models(account, cfg):
@@ -85,7 +86,7 @@ def find(models, name, version):
 
 def check(out_file):
     today = datetime.date.today()
-    judge = judge_model()
+    judges = judge_models()
     listings, findings = {}, []
     for acc_file in sorted(glob.glob(os.path.join(ACCOUNTS, "*", "account.yaml"))):
         account = os.path.basename(os.path.dirname(acc_file))
@@ -99,7 +100,7 @@ def check(out_file):
             if state == "retired":
                 continue
             f = {"model": name, "account": account, "version": str(model["model"]["version"]), "state": state,
-                 "judge": name == judge, "source": "", "status": "", "date": None}
+                 "judge": name in judges, "source": "", "status": "", "date": None}
             if model.get("connected"):
                 f["source"] = "connected: governance.yaml connected.provider_retirement"
                 date, status = as_date((gov.get("connected") or {}).get("provider_retirement")), ""
@@ -132,7 +133,8 @@ def check(out_file):
                 f["finding"] = "notice-given"
                 nd = as_date(notice.get("date"))
                 f["notice_date"] = notice.get("date")
-                f["notice_after_provider"] = bool(nd and nd > date)
+                # The platform date must leave the migration buffer before the provider's date.
+                f["notice_after_provider"] = bool(nd and nd > date - datetime.timedelta(days=BUFFER_DAYS))
             elif f["days_left"] <= NOTICE_DAYS:
                 f["finding"] = "notice-window"
             else:
@@ -152,13 +154,14 @@ def check(out_file):
 
 def issue_body(f):
     """The issue for a model that needs action."""
-    judge = ("\n\n**This is the judge model.** Approve a new judge in `gateway/model-evals/profiles.yaml` before it "
+    judge = ("\n\n**This is the judge model.** Approve a new judge in `gateway/lifecycle.yaml` before it "
              "enters retiring; packs then pin the new judge version and baselines are re-evaluated." if f["judge"] else "")
     if f["finding"] == "deprecated":
         what = f"The provider reports **{f['model']}** {f['version']} as **{f['status']}**."
     elif f.get("notice_after_provider"):
-        what = (f"The retirement notice of **{f['model']}** sets {f['notice_date']}, after the provider's retirement on "
-                f"**{f['date']}**: calls fail from the provider's date. Bring the platform date forward.")
+        what = (f"The retirement notice of **{f['model']}** sets {f['notice_date']}, less than {BUFFER_DAYS} days before "
+                f"the provider's retirement on **{f['date']}** (gateway/lifecycle.yaml migration_buffer_days): calls fail "
+                "from the provider's date. Bring the platform date forward.")
     else:
         what = (f"The provider retires **{f['model']}** {f['version']} on **{f['date']}** ({f['days_left']} days). Provider "
                 "retirement dates can't be extended.")
@@ -176,7 +179,7 @@ def issue_body(f):
 1. Choose the replacement (the provider names one 90–120 days before retirement) and onboard it with **Replaces
    model** `{f['model']}`, so it is evaluated against this model.
 2. Once the replacement is validated, give **{f['model']}** a retirement notice (workflow *model-retirement*, action
-   *notice*) with a date before {f['date'] or 'the provider date'}, leaving projects time to move.
+   *notice*) with a date at least {BUFFER_DAYS} days before {f['date'] or 'the provider date'}, leaving projects time to move.
 
 Raised by the scheduled *model-lifecycle-check*; it updates this issue while the finding stands.
 """

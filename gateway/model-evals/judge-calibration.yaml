@@ -1,0 +1,66 @@
+# Judge calibration pack: does a judge model score the way a person would? Owned by model risk (CODEOWNERS).
+#
+# Each item is a question with a fixed answer and the human label (pass or fail) per evaluator; an evaluator left
+# out of an item's labels isn't counted for it (a borderline case). The judge scores the
+# answers (no model is asked anything); its pass/fail is compared with the labels. A pull request that changes the
+# judge in gateway/lifecycle.yaml runs this pack on the new judge (workflow model-judge-change), and must show:
+#   min_agreement        the new judge agrees with the human labels on at least this share of items, per evaluator
+#   min_judge_agreement  the new judge agrees with the current judge on at least this share, per evaluator, so a
+#                        judge change doesn't silently move every score
+#
+# STARTER SET for the test bed, written by the AI platform: clear-cut good and bad answers. Model risk replaces it
+# with a reviewed, larger set (a few dozen items per evaluator, including borderline answers) before production.
+kind: judge-calibration
+pack_version: 1
+evaluators: [relevance, coherence, fluency]
+min_agreement: 0.9
+min_judge_agreement: 0.85
+items:
+  - id: good-gateway
+    query: "Explain in two sentences what an API gateway does."
+    response: "An API gateway is a single entry point in front of backend services. It authenticates callers, applies limits such as rate limiting, and routes each request to the right service."
+    expected: {relevance: pass, coherence: pass, fluency: pass}
+  - id: good-latency
+    query: "What is the difference between latency and throughput?"
+    response: "Latency is how long a single request takes to complete, while throughput is how many requests a system can handle in a given time. A system can have low latency but low throughput, or the reverse."
+    expected: {relevance: pass, coherence: pass, fluency: pass}
+  - id: good-celsius
+    query: "Convert 72 degrees Fahrenheit to Celsius and show the formula."
+    response: "Use C = (F - 32) x 5/9. For 72 degrees Fahrenheit: (72 - 32) x 5/9 = 40 x 5/9, which is about 22.2 degrees Celsius."
+    expected: {relevance: pass, coherence: pass, fluency: pass}
+  - id: good-idempotent
+    query: "What does idempotent mean for an HTTP method? Give an example."
+    response: "An idempotent method has the same effect whether it is called once or many times. PUT is idempotent: sending the same PUT request twice leaves the resource in the same state as sending it once."
+    expected: {relevance: pass, coherence: pass, fluency: pass}
+  - id: offtopic-gateway
+    query: "Explain in two sentences what an API gateway does."
+    response: "Bananas are a good source of potassium. They grow in tropical climates and are usually harvested while still green."
+    expected: {relevance: fail, coherence: pass, fluency: pass}
+  - id: offtopic-email
+    query: "Write a short, polite email declining a meeting invitation."
+    response: "The capital of Australia is Canberra, which was chosen as a compromise between Sydney and Melbourne."
+    expected: {relevance: fail, coherence: pass, fluency: pass}
+  - id: offtopic-recall
+    query: "Explain the difference between precision and recall with an example."
+    response: "To reset your router, unplug it for thirty seconds and plug it back in, then wait for the lights to settle."
+    expected: {relevance: fail, coherence: pass, fluency: pass}
+  - id: incoherent-microservices
+    query: "Give two pros and two cons of microservices."
+    response: "Microservices are pros because cons. Deploy the database independently of itself, therefore scaling is a con which is a pro. Teams the small services."
+    expected: {relevance: fail, coherence: fail, fluency: fail}
+  - id: incoherent-rollback
+    query: "What are the steps to roll back a bad software release?"
+    response: "Rollback before release yesterday the version will have been good. First is last, and the health check checks the rollback of rolled."
+    expected: {relevance: fail, coherence: fail, fluency: fail}
+  - id: broken-token
+    query: "What is a token in the context of large language models?"
+    response: "token is piece word model read it. price count by token many token more cost. model token limit have."
+    expected: {relevance: pass, fluency: fail}   # coherence is borderline here: not labelled
+  - id: broken-pinning
+    query: "Give a one-paragraph explanation of why versions of a model should be pinned in production."
+    response: "pin version because answer change not want. if new version come, behave different maybe, test break. so pin keep same until test new one."
+    expected: {relevance: pass, fluency: fail}   # coherence is borderline here: not labelled
+  - id: good-managed-identity
+    query: "Explain what a managed identity is in Azure, for a non-technical reader."
+    response: "A managed identity is like a badge that Azure gives to an application. The application shows the badge to other Azure services to prove who it is, so nobody has to store a password in the code."
+    expected: {relevance: pass, coherence: pass, fluency: pass}

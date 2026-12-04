@@ -23,6 +23,8 @@ import sys
 
 import yaml
 
+import lifecycle_config
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ACCOUNTS = os.path.join(ROOT, "gateway", "foundry-accounts")
 LABELS = {  # issue form label -> field
@@ -83,7 +85,6 @@ PLACEHOLDERS = {"_No response_", "_no response_"}
 PROFILES_FILE = os.path.join(ROOT, "gateway", "model-evals", "profiles.yaml")
 CHOOSE = "Choose evaluators (below)"
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-NOTICE_DAYS = 120   # the provider names a replacement 90-120 days before retirement; the platform starts then
 TEMPLATES = os.path.join(ROOT, "gateway", "model-evals", "templates")
 PROFILES = {"general-purpose": "openai", "reasoning": "openai", "embedding": "embeddings"}   # profile -> gateway api
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,62}$")
@@ -215,9 +216,10 @@ def source_errors(fields):
         else:
             try:
                 left = (datetime.date.fromisoformat(retire) - datetime.date.today()).days
-                if left <= NOTICE_DAYS:
+                min_days = lifecycle_config.retirement("intake_min_days")
+                if left <= min_days:
                     errors.append(f"**Provider retirement date** {retire} is {left} days away: a version within "
-                                  f"{NOTICE_DAYS} days of retirement isn't onboarded. Ask for its successor.")
+                                  f"{min_days} days of retirement isn't onboarded (gateway/lifecycle.yaml). Ask for its successor.")
             except ValueError:
                 errors.append(f"**Provider retirement date** `{retire}` isn't a valid date.")
     elif fields.get("endpoint_url") or fields.get("provider_model") or fields.get("provider_retirement"):
@@ -411,16 +413,6 @@ def render(fields, issue, out_dir, requester):
     return folder
 
 
-def judge_pin():
-    """The judge model and its deployed version, pinned in the pack."""
-    judge = (eval_profiles().get("judge") or {}).get("model")
-    found = glob.glob(os.path.join(ACCOUNTS, "*", "models", judge or "-", "model.yaml"))
-    if not judge or not found:
-        sys.exit(f"The judge model ({judge}) in gateway/model-evals/profiles.yaml isn't on the platform.")
-    with open(found[0], encoding="utf-8") as fh:
-        return judge, str((yaml.safe_load(fh) or {})["model"]["version"])
-
-
 def build_pack(fields):
     """The evaluation pack as a dict, and how it was chosen. Every request gets one."""
     r = check(fields)
@@ -436,7 +428,7 @@ def build_pack(fields):
     pk = yaml.safe_load(text)
     selection = "default evaluation for the model type"
     if pk.get("kind") != "embedding":
-        judge, version = judge_pin()
+        judge, version = lifecycle_config.judge_pin(profile)
         pk["judge_model"], pk["judge_version"] = judge, version
         if fields.get("evaluation") == CHOOSE:
             floors = pk.get("evaluators") or {}
