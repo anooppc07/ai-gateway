@@ -80,12 +80,15 @@ jobs:
           azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}
           azure-subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       - name: Calibrate the judge
+        id: cal
         if: steps.what.outputs.run == 'true'
         run: |
+          # The report is written whatever the verdict (hashFiles can't see the runner's temp folder, so flag it).
+          trap '[ -f "$RUNNER_TEMP/calibration.json.md" ] && echo "report=true" >> "$GITHUB_OUTPUT"' EXIT
           python scripts/model_eval.py calibrate "${{ steps.what.outputs.new }}" gateway/model-evals/judge-calibration.yaml \
             "$RUNNER_TEMP/calibration.json" ${{ steps.what.outputs.current }}
       - name: Keep the calibration record (immutable store)
-        if: always() && steps.what.outputs.run == 'true' && hashFiles(format('{0}/calibration.json', runner.temp)) != ''
+        if: always() && steps.cal.outputs.report == 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/evidence"
           blob="dev/judge-calibrations/$(date -u +%Y%m%dT%H%M%SZ)-run${{ github.run_id }}.json"
@@ -93,7 +96,7 @@ jobs:
           python scripts/record.py upload "$RUNNER_TEMP/evidence"
           printf '\nEvidence (immutable): `records/%s`\n' "$blob" >> "$RUNNER_TEMP/calibration.json.md"
       - name: Post the result on the pull request (one comment, kept up to date)
-        if: always() && env.PR != '' && steps.what.outputs.run == 'true' && hashFiles(format('{0}/calibration.json.md', runner.temp)) != ''
+        if: always() && env.PR != '' && steps.cal.outputs.report == 'true'
         run: |
           id=$(gh api "repos/${{ github.repository }}/issues/$PR/comments" --paginate --jq '[.[] | select(.body | startswith("<!-- judge-calibration -->"))][0].id // empty' | head -1)
           if [ -n "$id" ]; then gh api -X PATCH "repos/${{ github.repository }}/issues/comments/$id" -F body=@"$RUNNER_TEMP/calibration.json.md" >/dev/null
