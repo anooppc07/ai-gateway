@@ -16,8 +16,18 @@ resource "terraform_data" "model_definitions" {
       error_message = "A model's format must be one of its hosting account's formats (account.yaml)."
     }
     precondition {
-      condition     = alltrue([for n, m in local.models : contains(["openai"], m.api) && contains(["active", "deprecated"], m.status)])
-      error_message = "api must be 'openai'; status must be 'active' or 'deprecated'."
+      condition     = alltrue([for n, m in local.models : contains(["openai", "embeddings"], m.api) && contains(["active", "deprecated"], m.status)])
+      error_message = "api must be 'openai' (chat models) or 'embeddings' (embedding models); status must be 'active' or 'deprecated'."
+    }
+    precondition {
+      # The model type and the gateway API go together: an embedding model is called on /embeddings, every other
+      # model on /chat/completions. An embedding model records the vector size it returns.
+      condition = alltrue([for n, m in local.models : (
+        try(m.profile, "") == "embedding"
+        ? m.api == "embeddings" && try(tonumber(m.embedding.dimensions), 0) > 0
+        : m.api == "openai"
+      )])
+      error_message = "An embedding model (profile: embedding) needs api: embeddings and embedding.dimensions; any other model needs api: openai: ${join(", ", [for n, m in local.models : n if(try(m.profile, "") == "embedding") != (m.api == "embeddings")])}."
     }
     precondition {
       condition     = alltrue([for n, m in local.models : contains(["serving", "judge"], try(m.purpose, "serving"))])

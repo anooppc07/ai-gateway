@@ -29,10 +29,22 @@
   <set-variable name="cs-original-body" value="@(context.Request.Body.As&lt;string&gt;(true))" />
   <set-body>@{
     var request = JObject.Parse((string)context.Variables["cs-original-body"]);
-    var messages = request["messages"] as JArray ?? new JArray();
-    var lastUser = messages.LastOrDefault(m => (string)m["role"] == "user");
     var check = new JObject();
-    check["messages"] = lastUser == null ? new JArray() : new JArray(lastUser.DeepClone());
+    if (request["messages"] == null &amp;&amp; request["input"] != null) {
+      // An embeddings request: the text to embed is in "input" (a string or a list of strings; token-ID lists have
+      // no text to check). It is all user text, so all of it is checked.
+      var input = request["input"];
+      var texts = input.Type == JTokenType.Array
+        ? input.Children().Where(t => t.Type == JTokenType.String).Select(t => (string)t)
+        : (input.Type == JTokenType.String ? new[] { (string)input } : new string[0]);
+      var text = string.Join("\n", texts);
+      check["messages"] = text.Length == 0 ? new JArray()
+        : new JArray(new JObject(new JProperty("role", "user"), new JProperty("content", text)));
+    } else {
+      var messages = request["messages"] as JArray ?? new JArray();
+      var lastUser = messages.LastOrDefault(m => (string)m["role"] == "user");
+      check["messages"] = lastUser == null ? new JArray() : new JArray(lastUser.DeepClone());
+    }
     return check.ToString();
   }</set-body>
   <llm-content-safety backend-id="content-safety" enforce-on-completions="@(context.Variables.GetValueOrDefault&lt;bool&gt;(&quot;cs-check-answers&quot;, false))" shield-prompt="@(context.Variables.GetValueOrDefault&lt;bool&gt;(&quot;cs-prompt-shields&quot;, true))">

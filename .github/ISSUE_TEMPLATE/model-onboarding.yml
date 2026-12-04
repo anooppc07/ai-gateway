@@ -49,6 +49,16 @@ body:
     validations:
       required: true
   - type: input
+    id: embedding_dimensions
+    attributes:
+      label: Embedding dimensions (embedding models only)
+      description: >-
+        The size of the vectors the model returns (for example 1536 for text-embedding-3-small). It is part of the
+        model's version: indexes built with one size can't be searched with another. Leave empty for chat models.
+      placeholder: "1536"
+    validations:
+      required: false
+  - type: input
     id: replaces
     attributes:
       label: Replaces model (optional)

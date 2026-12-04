@@ -30,8 +30,10 @@ LABELS = {  # issue form label -> field
     "AICOE tier record ID": "tier_record", "AI Impact Assessment (AIIA) reference": "aiia",
     "Does the use case affect people (decisions about individuals)?": "affects_people",
     "Replaces model (optional)": "replaces",
+    "Embedding dimensions (embedding models only)": "embedding_dimensions",
 }
-OPTIONAL = {"replaces"}
+OPTIONAL = {"replaces", "embedding_dimensions"}   # embedding_dimensions: required for embedding models (check)
+PLACEHOLDERS = {"_No response_", "_no response_"}
 TEMPLATES = os.path.join(ROOT, "gateway", "model-evals", "templates")
 PROFILES = {"general-purpose": "openai", "reasoning": "openai", "embedding": "embeddings"}   # profile -> gateway api
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,62}$")
@@ -51,8 +53,10 @@ def parse(body):
             fields[current] += line + "\n"
     out = {}
     for k, v in fields.items():
-        v = v.strip()
-        out[k] = "" if v in ("", "_No response_", "None") else v
+        # GitHub's placeholder for an empty field stays in the body when someone later types a value above or below
+        # it, so drop it wherever it appears, not only when it's the whole value.
+        v = "\n".join(line for line in v.splitlines() if line.strip() not in PLACEHOLDERS).strip()
+        out[k] = "" if v in ("", "None") else v
     return out
 
 
@@ -79,6 +83,14 @@ def check(fields):
         errors.append(f"**Model version** `{version}` must be an exact version (for example 2026-03-17), not latest.")
     if fields.get("profile") and fields["profile"] not in PROFILES:
         errors.append(f"**Model type** `{fields['profile']}` isn't supported yet.")
+    dims = fields.get("embedding_dimensions", "")
+    if fields.get("profile") == "embedding":
+        if not dims:
+            errors.append("**Embedding dimensions** is empty: an embedding model needs the size of its vectors.")
+        elif not dims.isdigit() or not 1 <= int(dims) <= 8192:
+            errors.append(f"**Embedding dimensions** `{dims}`: a whole number, 1 to 8192.")
+    elif dims:
+        errors.append("**Embedding dimensions** is only for embedding models: leave it empty for chat models.")
     cap = fields.get("capacity", "")
     if cap and (not cap.isdigit() or not 1 <= int(cap) <= 1000):
         errors.append(f"**Capacity** `{cap}`: a whole number of thousand tokens per minute, 1 to 1000.")
@@ -136,6 +148,9 @@ def render(fields, issue, out_dir, requester):
         "docs_file": "docs.md",
         "tests_file": "tests.yaml",
     }
+    if fields["profile"] == "embedding":
+        # The vector size is part of the version: an index built with one size can't be searched with another.
+        model["embedding"] = {"dimensions": int(fields["embedding_dimensions"])}
     governance = {
         "tier": int(r["tier"]),
         "tier_record": fields["tier_record"],
@@ -161,7 +176,8 @@ def render(fields, issue, out_dir, requester):
                  f"| Risk tier | {r['tier']} |\n| Owner | {fields['owner']} |\n\n"
                  f"## Intended use and limitations\n\n{fields['intended_use'].strip()}\n")
     tests = ([{"input": "Reply with the single word OK.", "must_contain_any": ["OK"]}]
-             if fields["profile"] != "embedding" else [{"embed": "hello world", "expect_dimensions_min": 256}])
+             if fields["profile"] != "embedding"
+             else [{"embed": "hello world", "expect_dimensions": int(fields["embedding_dimensions"])}])
     with open(os.path.join(folder, "tests.yaml"), "w", encoding="utf-8") as fh:
         fh.write("# Smoke tests run after deployment.\n" + yaml.safe_dump(tests, sort_keys=False))
     return folder
@@ -203,7 +219,7 @@ Onboarding model **{r['model']}** (version {fields['model_version']}, {fields['p
 | | |
 |---|---|
 | Business use case | {one_line(fields['use_case'])} |
-| Model type | {fields['profile']} |
+| Model type | {fields['profile']}{' (' + fields['embedding_dimensions'] + '-dimension vectors, called on /embeddings)' if fields.get('profile') == 'embedding' else ''} |
 | Risk tier | {r['tier']} (AICOE record {one_line(fields['tier_record'])}) |
 | AI Impact Assessment | {one_line(fields['aiia'])} |
 | Affects people | {people} |
