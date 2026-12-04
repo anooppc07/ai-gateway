@@ -38,6 +38,18 @@ body:
     validations:
       required: true
   - type: dropdown
+    id: source
+    attributes:
+      label: Model source
+      description: >-
+        A model from the Foundry catalog, or one a team trained or fine-tuned on a separate training platform. A trained
+        model also needs the evidence at the end of this form.
+      options:
+        - Platform-provided (Foundry catalog)
+        - Trained or fine-tuned by a team
+    validations:
+      required: true
+  - type: dropdown
     id: profile
     attributes:
       label: Model type
@@ -142,3 +154,81 @@ body:
         - "Yes"
     validations:
       required: true
+  - type: markdown
+    attributes:
+      value: |
+        ### Trained or fine-tuned models only
+        Leave this section empty for a Foundry catalog model. For a trained model, every field is required: the
+        platform onboards the finished model, and the evidence of how it was trained and tested comes with it. The
+        training itself stays on the training platform. Test data is never uploaded here: give an immutable,
+        versioned reference and its SHA-256, which the platform checks before each evaluation run.
+  - type: dropdown
+    id: hosting
+    attributes:
+      label: Hosting (trained models only)
+      description: >-
+        Where the trained model runs. Only a fine-tuned Azure OpenAI model deployed in the platform's hosting account is
+        supported today. Bring Your Own Weights in Foundry (preview) is the target pattern for other trained models and
+        isn't enabled yet; endpoints outside Foundry aren't an approved hosting pattern.
+      options:
+        - Fine-tuned Azure OpenAI model, deployed in the hosting account
+        - Bring Your Own Weights in Foundry (preview)
+        - Endpoint outside Foundry
+    validations:
+      required: false
+  - type: input
+    id: deployment_name
+    attributes:
+      label: Deployment name in the hosting account (trained models only)
+      description: The existing deployment of the fine-tuned model. The pipeline adopts it; it isn't recreated.
+      placeholder: ft-claims-classifier
+    validations:
+      required: false
+  - type: input
+    id: base_model
+    attributes:
+      label: Base model and version (trained models only)
+      placeholder: gpt-4.1-mini 2025-04-14
+    validations:
+      required: false
+  - type: input
+    id: lineage
+    attributes:
+      label: Training lineage reference (trained models only)
+      description: The training run or job that produced the model (link or ID on the training platform).
+    validations:
+      required: false
+  - type: input
+    id: evaluation_record
+    attributes:
+      label: Originating evaluation record (trained models only)
+      description: The training team's evaluation of this model version against agreed thresholds (link).
+    validations:
+      required: false
+  - type: input
+    id: model_card
+    attributes:
+      label: Model card (trained models only)
+      description: Purpose, training data summary, limitations, known risks (link).
+    validations:
+      required: false
+  - type: input
+    id: dataset_uri
+    attributes:
+      label: Evaluation dataset reference (trained models only)
+      description: An immutable, versioned location on the data platform (for example an ADLS path with a version or snapshot).
+    validations:
+      required: false
+  - type: input
+    id: dataset_version
+    attributes:
+      label: Evaluation dataset version (trained models only)
+    validations:
+      required: false
+  - type: input
+    id: dataset_sha256
+    attributes:
+      label: Evaluation dataset SHA-256 (trained models only)
+      description: 64 hexadecimal characters. A run whose dataset doesn't match this hash is stopped.
+    validations:
+      required: false

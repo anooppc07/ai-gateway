@@ -31,8 +31,33 @@ LABELS = {  # issue form label -> field
     "Does the use case affect people (decisions about individuals)?": "affects_people",
     "Replaces model (optional)": "replaces",
     "Embedding dimensions (embedding models only)": "embedding_dimensions",
+    "Model source": "source",
+    "Hosting (trained models only)": "hosting",
+    "Deployment name in the hosting account (trained models only)": "deployment_name",
+    "Base model and version (trained models only)": "base_model",
+    "Training lineage reference (trained models only)": "lineage",
+    "Originating evaluation record (trained models only)": "evaluation_record",
+    "Model card (trained models only)": "model_card",
+    "Evaluation dataset reference (trained models only)": "dataset_uri",
+    "Evaluation dataset version (trained models only)": "dataset_version",
+    "Evaluation dataset SHA-256 (trained models only)": "dataset_sha256",
 }
-OPTIONAL = {"replaces", "embedding_dimensions"}   # embedding_dimensions: required for embedding models (check)
+# Required only in some cases, checked in check(): embedding_dimensions for embedding models, the training evidence for
+# trained models. "source" is optional for requests opened before the field existed (they are catalog models).
+TRAINED_FIELDS = ["hosting", "deployment_name", "base_model", "lineage", "evaluation_record", "model_card",
+                  "dataset_uri", "dataset_version", "dataset_sha256"]
+OPTIONAL = {"replaces", "embedding_dimensions", "source"} | set(TRAINED_FIELDS)
+TRAINED = "Trained or fine-tuned by a team"
+HOSTING_SUPPORTED = "Fine-tuned Azure OpenAI model, deployed in the hosting account"
+HOSTING_REFUSED = {
+    "Bring Your Own Weights in Foundry (preview)":
+        "Bring Your Own Weights in Foundry is the target pattern for trained models but is in preview and not enabled "
+        "on this platform yet.",
+    "Endpoint outside Foundry":
+        "an endpoint outside Foundry isn't an approved hosting pattern (it would bypass the platform's deployment, "
+        "version pinning and guardrails).",
+}
+SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 PLACEHOLDERS = {"_No response_", "_no response_"}
 TEMPLATES = os.path.join(ROOT, "gateway", "model-evals", "templates")
 PROFILES = {"general-purpose": "openai", "reasoning": "openai", "embedding": "embeddings"}   # profile -> gateway api
@@ -91,6 +116,24 @@ def check(fields):
             errors.append(f"**Embedding dimensions** `{dims}`: a whole number, 1 to 8192.")
     elif dims:
         errors.append("**Embedding dimensions** is only for embedding models: leave it empty for chat models.")
+    if fields.get("source") == TRAINED:
+        for key in TRAINED_FIELDS:
+            if not fields.get(key):
+                label = next(lbl for lbl, k in LABELS.items() if k == key)
+                errors.append(f"**{label}** is empty: a trained model needs it.")
+        hosting = fields.get("hosting", "")
+        if hosting in HOSTING_REFUSED:
+            refused = True
+            errors.append(f"**Hosting** `{hosting}` is refused: {HOSTING_REFUSED[hosting]}")
+        sha = fields.get("dataset_sha256", "")
+        if sha and not SHA256_RE.match(sha):
+            errors.append(f"**Evaluation dataset SHA-256** `{sha}`: 64 hexadecimal characters.")
+        dep = fields.get("deployment_name", "")
+        if dep and not NAME_RE.match(dep.lower()):
+            errors.append(f"**Deployment name** `{dep}`: lowercase letters, digits, dots and hyphens only.")
+    elif any(fields.get(k) for k in TRAINED_FIELDS):
+        errors.append("The **trained models only** section is filled in, but **Model source** is the Foundry catalog: "
+                      "empty that section, or set the source to a trained model.")
     cap = fields.get("capacity", "")
     if cap and (not cap.isdigit() or not 1 <= int(cap) <= 1000):
         errors.append(f"**Capacity** `{cap}`: a whole number of thousand tokens per minute, 1 to 1000.")
@@ -144,10 +187,18 @@ def render(fields, issue, out_dir, requester):
         "model": {"format": "OpenAI", "name": name, "version": fields["model_version"]},
         "deployment": {"name": name, "sku": "GlobalStandard", "capacity": int(fields["capacity"]),
                        "version_upgrade": "NoAutoUpgrade", "existing": False},
+        "source": "platform",
         "guardrail": "Microsoft.DefaultV2",
         "docs_file": "docs.md",
         "tests_file": "tests.yaml",
     }
+    trained = fields.get("source") == TRAINED
+    if trained:
+        # A fine-tuned model already deployed in the hosting account: the pipeline adopts that deployment (Terraform
+        # import) instead of creating one, then manages it like any other (pinned, guardrail, kill switch).
+        model["source"] = "project-trained"
+        model["deployment"]["name"] = fields["deployment_name"]
+        model["deployment"]["existing"] = True
     if fields["profile"] == "embedding":
         # The vector size is part of the version: an index built with one size can't be searched with another.
         model["embedding"] = {"dimensions": int(fields["embedding_dimensions"])}
@@ -161,6 +212,20 @@ def render(fields, issue, out_dir, requester):
         "requested_by": requester,
         "lifecycle": {"state": "onboarded"},   # onboarded -> evaluated -> validated -> retired, each by a merged PR
     }
+    if trained:
+        # Evidence from the training platform. The dataset is referenced, never copied: the platform checks its
+        # version and hash before each evaluation run, and a mismatch stops the run.
+        governance["source"] = "project-trained"
+        governance["training"] = {
+            "trained_by": fields["owner"].lstrip("@"),
+            "base_model": fields["base_model"],
+            "hosting": "azure-openai-fine-tuned",
+            "lineage": fields["lineage"],
+            "evaluation_record": fields["evaluation_record"],
+            "model_card": fields["model_card"],
+            "dataset": {"uri": fields["dataset_uri"], "version": fields["dataset_version"],
+                        "sha256": fields["dataset_sha256"].lower()},
+        }
     with open(os.path.join(folder, "governance.yaml"), "w", encoding="utf-8") as fh:
         fh.write(f"# Governance record of {name}, from intake request #{issue}. Owned by model risk (CODEOWNERS): changed\n"
                  "# only by a reviewed pull request. The requester can't approve it (check separation-of-duties).\n"
@@ -223,6 +288,7 @@ Onboarding model **{r['model']}** (version {fields['model_version']}, {fields['p
 | Risk tier | {r['tier']} (AICOE record {one_line(fields['tier_record'])}) |
 | AI Impact Assessment | {one_line(fields['aiia'])} |
 | Affects people | {people} |
+| Source | {source_line(fields)} |
 | Sponsor / owner | {one_line(fields['sponsor'])} / @{fields['owner'].lstrip('@')} |
 | Capacity | {fields['capacity']}k tokens per minute, version pinned (no automatic upgrade) |
 
@@ -254,6 +320,16 @@ their approval. An approval counts only for the version it was given on; if the 
 
 Don't edit the files here: changes come from the request, so the record stays in one place.
 """
+
+
+def source_line(fields):
+    if fields.get("source") != TRAINED:
+        return "Foundry catalog model"
+    return (f"**Trained by a team**: base {one_line(fields.get('base_model'))}, adopted from deployment "
+            f"`{fields.get('deployment_name')}`; lineage {one_line(fields.get('lineage'))}; evaluation record "
+            f"{one_line(fields.get('evaluation_record'))}; model card {one_line(fields.get('model_card'))}; dataset "
+            f"{one_line(fields.get('dataset_uri'))} v{one_line(fields.get('dataset_version'))} "
+            f"(SHA-256 `{(fields.get('dataset_sha256') or '')[:12]}…`)")
 
 
 def evaluation_line(fields, r):
