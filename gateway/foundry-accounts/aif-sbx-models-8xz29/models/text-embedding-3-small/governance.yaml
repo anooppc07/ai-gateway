@@ -1,0 +1,12 @@
+# Governance record of text-embedding-3-small, from intake request #46. Owned by model risk (CODEOWNERS): changed
+# only by a reviewed pull request. The requester can't approve it (check separation-of-duties).
+tier: 3
+tier_record: AICOE-123
+aiia: AIIA-9
+affects_people: false
+sponsor: Platform team
+intake_issue: 46
+requested_by: anooppc07
+lifecycle:
+  state: onboarded
+source: platform
