@@ -1,0 +1,17 @@
+# Model lifecycle settings, owned by model risk with the AI platform (CODEOWNERS): changed only by a reviewed pull
+# request. Read by the intake, the provider lifecycle check, the retirement notice and the evaluation.
+retirement:
+  notice_days: 120            # the lifecycle check raises an issue this many days before the provider retires a version
+                              # (the provider names a replacement 90-120 days before)
+  intake_min_days: 120        # the intake refuses a version the provider retires sooner than this
+  migration_buffer_days: 30   # the platform retirement date is at least this many days before the provider's
+
+evaluation:
+  # The judge model scores AI-assisted evaluators of chat models (embedding models have no judge). It must be a
+  # validated model, and it is never used to evaluate itself. A pull request that changes it runs the judge
+  # calibration pack (gateway/model-evals/judge-calibration.yaml) on the new judge; once merged, every validated
+  # model's approved baseline is re-run with the new judge (model-rebaseline), and new evaluations wait until model
+  # risk approves the new baselines.
+  judge:
+    default: gpt-5.1
+    profiles: {}              # optional, per model type: e.g. reasoning: <model>

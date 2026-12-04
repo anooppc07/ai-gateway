@@ -25,6 +25,9 @@ hard_stops: []
 min_coverage: 0.9
 
 budget:
+  # With no baseline (the first model of a type), fixed limits apply instead of the ratios:
+  max_latency_p95_s: 30                    # candidate p95 latency, seconds
+  max_tokens_avg: 3000                     # candidate tokens per answer
   max_latency_p95_ratio: 1.5               # candidate p95 latency <= 1.5 x baseline's
   max_tokens_ratio: 1.5                    # candidate tokens per answer <= 1.5 x baseline's
   # max_cost_ratio: 1.2                    # with prices: candidate cost per answer <= 1.2 x baseline's

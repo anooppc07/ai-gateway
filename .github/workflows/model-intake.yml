@@ -21,6 +21,16 @@ name: model-intake
 on:
   issues:
     types: [opened, edited, reopened]
+  # By hand, to run the intake of a branch under test against an existing request: the pull request targets that
+  # branch (issue events always run main's intake and target main).
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Request issue number"
+        required: true
+      base:
+        description: "Branch the pull request targets (the branch under test)"
+        required: true
 
 permissions:
   contents: write
@@ -29,7 +39,7 @@ permissions:
   actions: write   # start ci and the plan on the pull request's branch
 
 concurrency:
-  group: model-intake-${{ github.event.issue.number }}
+  group: model-intake-${{ github.event.issue.number || inputs.issue }}
   cancel-in-progress: true   # the latest edit of the request wins
 
 defaults:
@@ -40,16 +50,26 @@ jobs:
   intake:
     # Open requests only; once the pull request is merged, the request is a record and changes go by pull request.
     if: >-
+      github.event_name == 'workflow_dispatch' || (
       contains(github.event.issue.labels.*.name, 'intake') && github.event.issue.state == 'open' &&
-      !contains(github.event.issue.labels.*.name, 'onboarding:approved')
+      !contains(github.event.issue.labels.*.name, 'onboarding:approved'))
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
       ISSUE_BODY: ${{ github.event.issue.body }}
-      ISSUE_NUMBER: ${{ github.event.issue.number }}
+      ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue }}
       REQUESTER: ${{ github.event.issue.user.login }}
+      BASE: ${{ inputs.base || 'main' }}
     steps:
       - uses: actions/checkout@v4
+      - name: Load the request (started by hand)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          gh issue view "$ISSUE_NUMBER" --json body,author,state,labels > issue.json
+          [ "$(jq -r .state issue.json)" = OPEN ] || { echo "::error::#$ISSUE_NUMBER isn't open"; exit 1; }
+          jq -e '[.labels[].name] | index("intake")' issue.json >/dev/null || { echo "::error::#$ISSUE_NUMBER isn't an intake request"; exit 1; }
+          { echo "ISSUE_BODY<<__REQUEST_BODY__"; jq -r .body issue.json; echo "__REQUEST_BODY__"; } >> "$GITHUB_ENV"
+          echo "REQUESTER=$(jq -r .author.login issue.json)" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup
       - name: Check the request
         run: |
@@ -79,7 +99,7 @@ jobs:
           # Render from main (the check refuses a model folder that already exists), then put it on the branch.
           out=$(python scripts/intake.py render "$RUNNER_TEMP/render")
           folder="gateway/foundry-accounts/${out#"$RUNNER_TEMP/render/"}"
-          python scripts/intake.py pack "$RUNNER_TEMP/pack.yaml"   # only when the request names the model it replaces
+          python scripts/intake.py pack "$RUNNER_TEMP/pack.yaml"   # every request: the type's default or the chosen evaluators
           packfile="gateway/model-evals/$model.yaml"
           python scripts/intake.py summary > pr.md
           git config user.name "model-intake"; git config user.email "model-intake@users.noreply.github.com"
@@ -111,7 +131,7 @@ jobs:
           git push -q -u origin "$branch"
           pr=$(gh pr list --head "$branch" --state all --json number,state --jq '[.[] | select(.state != "MERGED")][0] // empty')
           if [ -z "$pr" ]; then
-            url=$(gh pr create --base main --head "$branch" --title "Onboard model $model (intake #$ISSUE_NUMBER)" --body-file pr.md) || {
+            url=$(gh pr create --base "$BASE" --head "$branch" --title "Onboard model $model (intake #$ISSUE_NUMBER)" --body-file pr.md) || {
               echo "::error::Couldn't open the pull request. If GitHub Actions isn't permitted to create pull requests: Settings > Actions > General > Workflow permissions > Allow GitHub Actions to create and approve pull requests, then re-run."
               exit 1; }
             what="opened"

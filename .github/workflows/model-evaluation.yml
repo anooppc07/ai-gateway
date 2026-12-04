@@ -147,7 +147,9 @@ jobs:
           git commit -q --author "${{ matrix.requester }} <${{ matrix.requester_id }}+${{ matrix.requester }}@users.noreply.github.com>" \
             -m "Validate model $model (evaluation run ${{ github.run_id }})" -m "Evidence: records/${{ steps.record.outputs.blob }}"
           git push -q -u origin "$branch"
-          url=$(gh pr create --base main --head "$branch" --title "Validate model $model: platform evaluation passed" --body-file pr.md)
+          # By hand on a branch under test, the pull request targets that branch; otherwise main.
+          base=main; [ "${{ github.event_name }}" = workflow_dispatch ] && base="${{ github.ref_name }}"
+          url=$(gh pr create --base "$base" --head "$branch" --title "Validate model $model: platform evaluation passed" --body-file pr.md)
           gh workflow run ci.yml --ref "$branch"
           gh workflow run model-platform-deployment.yml --ref "$branch" -f plan_only=true
           echo "Validation pull request: $url" >> "$GITHUB_STEP_SUMMARY"
