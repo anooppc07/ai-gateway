@@ -3,8 +3,6 @@ lifecycle check, the evaluation and the re-baseline.
 
   judge_for(profile)        the judge model of a model type (None for embedding models)
   judge_pin(profile)        (judge model, its deployed version)
-  stale_baselines()         validated chat models whose approved baseline wasn't scored by the current judge version:
-                            new evaluations wait until they are re-baselined
 """
 import glob
 import os
@@ -61,30 +59,3 @@ def judge_pin(profile):
     if not m:
         raise SystemExit(f"The judge {judge} (gateway/lifecycle.yaml) isn't a model on the platform.")
     return judge, str(m["model"]["version"])
-
-
-def stale_baselines():
-    """[(model, why)] for every validated or retiring chat model (not a judge itself) whose approved evaluation wasn't
-    scored by its type's current judge at its deployed version."""
-    out = []
-    judges = set()
-    for mfile in sorted(glob.glob(os.path.join(ACCOUNTS, "*", "models", "*", "model.yaml"))):
-        name = os.path.basename(os.path.dirname(mfile))
-        m = _load(mfile)
-        if m.get("profile") == "embedding":
-            continue
-        judges.add(judge_for(m.get("profile")))
-    for mfile in sorted(glob.glob(os.path.join(ACCOUNTS, "*", "models", "*", "model.yaml"))):
-        name = os.path.basename(os.path.dirname(mfile))
-        m = _load(mfile)
-        if m.get("profile") == "embedding" or name in judges:
-            continue
-        life = governance(name).get("lifecycle") or {}
-        if life.get("state") not in IN_USE:
-            continue
-        judge, version = judge_pin(m.get("profile"))
-        ev = life.get("evaluation") or {}
-        if ev.get("judge") != judge or str(ev.get("judge_version") or "") != version:
-            had = f"{ev.get('judge') or 'no judge recorded'} {ev.get('judge_version') or '(version not recorded)'}"
-            out.append((name, f"baseline scored by {had}; current judge {judge} {version}"))
-    return out

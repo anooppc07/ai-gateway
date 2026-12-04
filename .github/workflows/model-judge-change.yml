@@ -1,41 +1,32 @@
 # Judge model change (design MLM-12). The judge is set in gateway/lifecycle.yaml (evaluation.judge).
 #
-#   pull request changing the judge or the calibration pack
-#       calibrate   the new judge scores the calibration pack's fixed answers; it must agree with the human labels and
-#                   with the current judge (gateway/model-evals/judge-calibration.yaml). The result is a check on the
-#                   pull request; model risk approves the change.
-#   merged to main (or by hand)
-#       rebaseline  every approved chat model whose baseline wasn't scored by the current judge version is re-scored
-#                   with it; the records go to the immutable store and one pull request updates each model's approved
-#                   baseline. New evaluations wait until model risk approves it (model_eval.py refuses to run).
+# A pull request that changes the judge (or the judge's version in its model.yaml, or the calibration pack) runs the
+# approved judge calibration pack (gateway/model-evals/judge-calibration.yaml): the new judge must agree with the human
+# labels and with the current judge. The result is posted on the pull request and kept in the immutable store; model
+# risk approves the pull request on that evidence, and from the merge the platform uses the new judge. Approved models
+# are not re-scored: every evaluation scores its candidate and baseline in the same run with the same judge.
 name: model-judge-change
 
 on:
   pull_request:
-    paths: ["gateway/lifecycle.yaml", "gateway/model-evals/judge-calibration.yaml"]
-  push:
-    branches: [main, feature/llmops-integration]   # integration: the branch under test (a new workflow can't be started by hand until it is on main)
-    paths: ["gateway/lifecycle.yaml", "gateway/foundry-accounts/*/models/*/model.yaml"]
+    paths:
+      - "gateway/lifecycle.yaml"
+      - "gateway/model-evals/judge-calibration.yaml"
+      - "gateway/foundry-accounts/*/models/*/model.yaml"
   workflow_dispatch:
     inputs:
-      action:
-        description: "rebaseline: re-score stale baselines; calibrate: run the calibration pack on a judge"
-        type: choice
-        options: [rebaseline, calibrate]
-        default: rebaseline
       judge:
-        description: "calibrate: the judge to calibrate (default: the judge in gateway/lifecycle.yaml)"
+        description: "Judge to calibrate (default: the judge in gateway/lifecycle.yaml)"
         required: false
 
 permissions:
-  contents: write
+  contents: read
   pull-requests: write
-  actions: write
   id-token: write
 
 concurrency:
   group: model-judge-change-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 defaults:
   run:
@@ -43,44 +34,6 @@ defaults:
 
 jobs:
   calibrate:
-    if: github.event_name == 'pull_request' || inputs.action == 'calibrate'
-    runs-on: ubuntu-latest
-    environment: model-dev
-    env:
-      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      RECORDS_STORAGE_ACCOUNT: ${{ vars.RECORDS_STORAGE_ACCOUNT }}
-      RECORDS_CONTAINER: ${{ vars.RECORDS_CONTAINER }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: ./.github/actions/setup
-        with:
-          azure-client-id: ${{ vars.AZURE_CLIENT_ID }}
-          azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          azure-subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Calibrate the judge
-        env:
-          JUDGE_INPUT: ${{ inputs.judge }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          judge() { python3 -c "import yaml,sys;print(((yaml.safe_load(sys.stdin) or {}).get('evaluation') or {}).get('judge',{}).get('default',''))"; }
-          new=${JUDGE_INPUT:-$(judge < gateway/lifecycle.yaml)}
-          current=""
-          if [ -n "$BASE_SHA" ]; then current=$(git show "$BASE_SHA:gateway/lifecycle.yaml" 2>/dev/null | judge || true); fi
-          echo "Judge: $new (current: ${current:-same})"
-          python scripts/model_eval.py calibrate "$new" gateway/model-evals/judge-calibration.yaml "$RUNNER_TEMP/calibration.json" $current
-      - name: Keep the calibration record (immutable store)
-        if: always() && hashFiles(format('{0}/calibration.json', runner.temp)) != ''
-        run: |
-          mkdir -p "$RUNNER_TEMP/evidence"
-          blob="dev/judge-calibrations/$(date -u +%Y%m%dT%H%M%SZ)-run${{ github.run_id }}.json"
-          cp "$RUNNER_TEMP/calibration.json" "$RUNNER_TEMP/evidence/${blob//\//__}"
-          python scripts/record.py upload "$RUNNER_TEMP/evidence"
-          echo "Evidence: \`records/$blob\`" >> "$GITHUB_STEP_SUMMARY"
-
-  rebaseline:
-    if: github.event_name == 'push' || inputs.action == 'rebaseline'
     runs-on: ubuntu-latest
     environment: model-dev
     env:
@@ -88,40 +41,60 @@ jobs:
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       RECORDS_STORAGE_ACCOUNT: ${{ vars.RECORDS_STORAGE_ACCOUNT }}
       RECORDS_CONTAINER: ${{ vars.RECORDS_CONTAINER }}
+      PR: ${{ github.event.pull_request.number }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Did the judge change?
+        id: what
+        env:
+          JUDGE_INPUT: ${{ inputs.judge }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # The judge's name (lifecycle.yaml) and its deployed version (its model.yaml) at a commit.
+          judge_at() {
+            git show "$1:gateway/lifecycle.yaml" 2>/dev/null | python3 -c "import yaml,sys;print(((yaml.safe_load(sys.stdin) or {}).get('evaluation') or {}).get('judge',{}).get('default',''))"
+          }
+          version_at() {
+            f=$(git ls-tree -r --name-only "$1" -- gateway/foundry-accounts | grep "/models/$2/model.yaml$" | head -1)
+            if [ -n "$f" ]; then git show "$1:$f" | python3 -c "import yaml,sys;print((yaml.safe_load(sys.stdin) or {})['model']['version'])"; fi
+          }
+          new=${JUDGE_INPUT:-$(judge_at HEAD)}
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+          if [ -z "$BASE_SHA" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi   # by hand: always
+          current=$(judge_at "$BASE_SHA")
+          pack_changed=$(git diff --quiet "$BASE_SHA" HEAD -- gateway/model-evals/judge-calibration.yaml && echo false || echo true)
+          if [ "$current" != "$new" ] || [ "$(version_at "$BASE_SHA" "$new")" != "$(version_at HEAD "$new")" ] || [ "$pack_changed" = true ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            if [ -n "$current" ] && [ "$current" != "$new" ]; then echo "current=$current" >> "$GITHUB_OUTPUT"; fi
+            echo "Judge: ${current:-none} -> $new (calibration pack changed: $pack_changed)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "The judge ($new) and its version are unchanged: no calibration needed." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: ./.github/actions/setup
+        if: steps.what.outputs.run == 'true'
         with:
           azure-client-id: ${{ vars.AZURE_CLIENT_ID }}
           azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}
           azure-subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Re-score each stale baseline with the current judge
-        id: run
+      - name: Calibrate the judge
+        if: steps.what.outputs.run == 'true'
         run: |
-          python scripts/model_eval.py stale | tee stale.tsv
-          [ -s stale.tsv ] || { echo "Every approved baseline was scored by the current judge." >> "$GITHUB_STEP_SUMMARY"; echo "none=true" >> "$GITHUB_OUTPUT"; exit 0; }
-          mkdir -p "$RUNNER_TEMP/records" "$RUNNER_TEMP/evidence"
-          # One at a time: they share the judge's token limit.
-          cut -f1 stale.tsv | while read -r model; do
-            out="$RUNNER_TEMP/records/$model.json"
-            python scripts/model_eval.py rebaseline "$model" "$out"
-            blob="dev/evaluations/$model/$(date -u +%Y%m%dT%H%M%SZ)-run${{ github.run_id }}-rebaseline.json"
-            python3 -c "import json,sys;p=sys.argv[1];d=json.load(open(p));d['blob']=sys.argv[2];json.dump(d,open(p,'w'),indent=2)" "$out" "$blob"
-            cp "$out" "$RUNNER_TEMP/evidence/${blob//\//__}"
-          done
+          python scripts/model_eval.py calibrate "${{ steps.what.outputs.new }}" gateway/model-evals/judge-calibration.yaml \
+            "$RUNNER_TEMP/calibration.json" ${{ steps.what.outputs.current }}
+      - name: Keep the calibration record (immutable store)
+        if: always() && steps.what.outputs.run == 'true' && hashFiles(format('{0}/calibration.json', runner.temp)) != ''
+        run: |
+          mkdir -p "$RUNNER_TEMP/evidence"
+          blob="dev/judge-calibrations/$(date -u +%Y%m%dT%H%M%SZ)-run${{ github.run_id }}.json"
+          cp "$RUNNER_TEMP/calibration.json" "$RUNNER_TEMP/evidence/${blob//\//__}"
           python scripts/record.py upload "$RUNNER_TEMP/evidence"
-      - name: Propose the new baselines (pull request for model risk)
-        if: steps.run.outputs.none != 'true'
+          printf '\nEvidence (immutable): `records/%s`\n' "$blob" >> "$RUNNER_TEMP/calibration.json.md"
+      - name: Post the result on the pull request (one comment, kept up to date)
+        if: always() && env.PR != '' && steps.what.outputs.run == 'true' && hashFiles(format('{0}/calibration.json.md', runner.temp)) != ''
         run: |
-          branch="rebaseline/run${{ github.run_id }}"
-          python scripts/model_eval.py rebaseline-propose "$RUNNER_TEMP/records" > pr.md
-          git config user.name "model-judge-change"; git config user.email "model-judge-change@users.noreply.github.com"
-          git checkout -q -b "$branch"
-          git add gateway/foundry-accounts
-          git commit -q --author "${{ github.actor }} <${{ github.actor_id }}+${{ github.actor }}@users.noreply.github.com>" \
-            -m "Re-baseline approved models with the current judge (run ${{ github.run_id }})"
-          git push -q -u origin "$branch"
-          base="${{ github.ref_name }}"   # the branch it ran on: main, or the branch under test
-          url=$(gh pr create --base "$base" --head "$branch" --title "Re-baseline approved models with the current judge" --body-file pr.md)
-          gh workflow run ci.yml --ref "$branch"
-          echo "Re-baseline pull request: $url" >> "$GITHUB_STEP_SUMMARY"
+          id=$(gh api "repos/${{ github.repository }}/issues/$PR/comments" --paginate --jq '[.[] | select(.body | startswith("<!-- judge-calibration -->"))][0].id // empty' | head -1)
+          if [ -n "$id" ]; then gh api -X PATCH "repos/${{ github.repository }}/issues/comments/$id" -F body=@"$RUNNER_TEMP/calibration.json.md" >/dev/null
+          else gh pr comment "$PR" --body-file "$RUNNER_TEMP/calibration.json.md"; fi
