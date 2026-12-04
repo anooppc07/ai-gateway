@@ -29,10 +29,22 @@ locals {
       governance_inline = try(yamldecode(file("${local.accounts_dir}/${f}")).governance, null) != null
       # APIM resource names allow no dots: gpt-5.4-mini -> gpt-5-4-mini
       key        = replace(basename(dirname(f)), ".", "-")
-      backend_id = replace("model-${split("/", f)[0]}-${yamldecode(file("${local.accounts_dir}/${f}")).deployment.name}", ".", "-")
+      # A connected model (model.yaml connected: an external OpenAI-compatible endpoint) has no deployment in the
+      # hosting account: its backend is named after the model.
+      backend_id = replace(
+        try(yamldecode(file("${local.accounts_dir}/${f}")).connected, null) != null
+        ? "model-connected-${basename(dirname(f))}"
+        : "model-${split("/", f)[0]}-${try(yamldecode(file("${local.accounts_dir}/${f}")).deployment.name, "")}",
+      ".", "-")
     })
     if contains(keys(local.accounts), split("/", f)[0])
   }
+
+  # Foundry-hosted models (a deployment in the hosting account) and connected models (an external endpoint).
+  foundry_models   = { for n, m in local.models : n => m if try(m.connected, null) == null }
+  connected_models = { for n, m in local.models : n => m if try(m.connected, null) != null }
+  # Connected models whose key is held in Key Vault: one secret named value each, read by APIM's identity.
+  connected_keys = { for n, m in local.connected_models : n => m if try(m.connected.auth.type, "") == "key-vault" }
 
   # Registry entry per model, stored in APIM (named value model-meta-<key>). The model-project-connection stack and
   # every project pipeline read the registry from APIM: it is the single source of truth.
@@ -51,9 +63,18 @@ locals {
       version      = m.model.version
       account      = m.account
       region       = local.accounts[m.account].region
-      deployment   = m.deployment.name
-      capacity_tpm = m.deployment.capacity * 1000
-      guardrail    = m.guardrail
+      deployment   = try(m.deployment.name, null) # null for a connected model
+      capacity_tpm = try(m.connected.capacity, m.deployment.capacity) * 1000
+      guardrail    = try(m.guardrail, "provider's own (connected model); answers checked by Content Safety")
+      # Connected model: where the gateway sends calls and how it authenticates (never the key itself). Projects'
+      # routing tables read provider_model and auth.
+      connected = try({
+        provider       = m.connected.provider
+        endpoint       = m.connected.endpoint
+        provider_model = m.model.name
+        auth           = m.connected.auth.type
+        check_answers  = try(m.connected.check_answers, true)
+      }, null)
       backend_id   = m.backend_id
       kill_switch  = "ks-model-${m.key}"
       # Model card summary for the Developer Portal: the first paragraph of docs.md after its title.

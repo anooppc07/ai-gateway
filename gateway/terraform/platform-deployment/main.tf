@@ -12,7 +12,7 @@ resource "terraform_data" "model_definitions" {
       error_message = "Gateway model names: lowercase letters, digits, dots and hyphens, at most 63 characters."
     }
     precondition {
-      condition     = alltrue([for n, m in local.models : contains(local.accounts[m.account].formats, m.model.format)])
+      condition     = alltrue([for n, m in local.foundry_models : contains(local.accounts[m.account].formats, m.model.format)])
       error_message = "A model's format must be one of its hosting account's formats (account.yaml)."
     }
     precondition {
@@ -28,6 +28,21 @@ resource "terraform_data" "model_definitions" {
         : m.api == "openai"
       )])
       error_message = "An embedding model (profile: embedding) needs api: embeddings and embedding.dimensions; any other model needs api: openai: ${join(", ", [for n, m in local.models : n if(try(m.profile, "") == "embedding") != (m.api == "embeddings")])}."
+    }
+    precondition {
+      # A connected model: an https endpoint of a known provider, a versioned provider model, and how the gateway
+      # authenticates: managed identity (Azure Databricks) or a key held in Key Vault (a secret URI, never the key).
+      condition = alltrue([for n, m in local.connected_models : (
+        contains(["databricks", "gemini", "openai-compatible"], try(m.connected.provider, "")) &&
+        startswith(try(m.connected.endpoint, ""), "https://") &&
+        try(m.model.format, "") == "OpenAI-compatible" &&
+        !endswith(lower(try(m.model.name, "latest")), "latest") &&
+        try(tonumber(m.connected.capacity), 0) > 0 && (
+          (try(m.connected.auth.type, "") == "managed-identity" && m.connected.provider == "databricks") ||
+          (try(m.connected.auth.type, "") == "key-vault" && can(regex("^https://[a-z0-9-]+\\.vault\\.azure\\.net/secrets/", try(m.connected.auth.secret, ""))))
+        )
+      )])
+      error_message = "A connected model needs connected.provider (databricks, gemini, openai-compatible), an https connected.endpoint, model.format OpenAI-compatible with a versioned model.name, connected.capacity, and connected.auth: managed-identity (Azure Databricks only) or key-vault with a Key Vault secret URI: ${join(", ", keys(local.connected_models))}."
     }
     precondition {
       condition     = alltrue([for n, m in local.models : contains(["serving", "judge"], try(m.purpose, "serving"))])
@@ -91,7 +106,7 @@ resource "terraform_data" "model_definitions" {
 ## Model deployment in its hosting Foundry account
 
 resource "azurerm_cognitive_deployment" "model" {
-  for_each = local.models
+  for_each = local.foundry_models
 
   name                   = each.value.deployment.name
   cognitive_account_id   = data.azurerm_cognitive_account.hosting[each.value.account].id
@@ -112,7 +127,7 @@ resource "azurerm_cognitive_deployment" "model" {
 
 # Deployments that existed before this pipeline are adopted, not recreated (deployment.existing: true).
 import {
-  for_each = { for n, m in local.models : n => m if try(m.deployment.existing, false) }
+  for_each = { for n, m in local.foundry_models : n => m if try(m.deployment.existing, false) }
   to       = azurerm_cognitive_deployment.model[each.key]
   id       = "${data.azurerm_cognitive_account.hosting[each.value.account].id}/deployments/${each.value.deployment.name}"
 }
@@ -121,7 +136,7 @@ import {
 ## (policy in the model-project-connection stack); its identity needs Foundry User on the hosting account.
 
 resource "azurerm_api_management_backend" "model" {
-  for_each = local.models
+  for_each = local.foundry_models
 
   name                = each.value.backend_id
   api_management_name = data.azurerm_api_management.this.name
@@ -131,6 +146,48 @@ resource "azurerm_api_management_backend" "model" {
   description         = "Model ${each.key}: deployment ${each.value.deployment.name} in ${each.value.account}"
 
   depends_on = [azurerm_cognitive_deployment.model]
+}
+
+## Connected models: an external OpenAI-compatible endpoint (Azure Databricks Model Serving, Google Gemini, other).
+## Azure Databricks: the route fragment authenticates with APIM's managed identity (Entra token for Azure Databricks),
+## which must be a service principal in the workspace with Can Query on the serving endpoint. A key held in Key Vault:
+## a secret named value read with APIM's identity (Key Vault Secrets User on the vault), sent by the backend as
+## "Authorization: Bearer <key>". The key is never in Git or in the registry.
+
+resource "azurerm_api_management_named_value" "connected_key" {
+  for_each = local.connected_keys
+
+  name                = "model-key-${each.value.key}"
+  display_name        = "model-key-${each.value.key}"
+  api_management_name = data.azurerm_api_management.this.name
+  resource_group_name = data.azurerm_api_management.this.resource_group_name
+  secret              = true
+  tags                = ["model-key", "connected"]
+
+  value_from_key_vault {
+    secret_id          = each.value.connected.auth.secret
+    identity_client_id = var.apim_identity_client_id == "systemAssigned" ? null : var.apim_identity_client_id
+  }
+}
+
+resource "azurerm_api_management_backend" "connected" {
+  for_each = local.connected_models
+
+  name                = each.value.backend_id
+  api_management_name = data.azurerm_api_management.this.name
+  resource_group_name = data.azurerm_api_management.this.resource_group_name
+  protocol            = "http"
+  url                 = trimsuffix(each.value.connected.endpoint, "/")
+  description         = "Connected model ${each.key}: ${each.value.connected.provider} endpoint, provider model ${each.value.model.name}"
+
+  dynamic "credentials" {
+    for_each = contains(keys(local.connected_keys), each.key) ? [1] : []
+    content {
+      header = { Authorization = "Bearer {{model-key-${each.value.key}}}" }
+    }
+  }
+
+  depends_on = [azurerm_api_management_named_value.connected_key]
 }
 
 ## Registry entry (read by model-project-connection and project pipelines) and kill switch per model
@@ -146,7 +203,7 @@ resource "azurerm_api_management_named_value" "registry" {
   secret              = false
   tags                = ["model-registry"]
 
-  depends_on = [azurerm_api_management_backend.model]
+  depends_on = [azurerm_api_management_backend.model, azurerm_api_management_backend.connected]
 }
 
 resource "azurerm_api_management_named_value" "kill_switch" {
