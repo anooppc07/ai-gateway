@@ -128,15 +128,17 @@ def set_stage(issue, stage, details="", link="", model=None):
     if stage != "approved":   # the approval already has its own comment (model-intake-decision)
         gh("api", f"repos/{repo()}/issues/{issue}/comments", "-F", "body=@-", data=note)
     label, colour, desc = LABELS[stage]
-    gh("label", "create", label, "--force", "--color", colour, "--description", desc)
-    others = [l for l, _, _ in LABELS.values() if l != label]
+    # REST only (labels and state), so it works wherever the GitHub API is reachable.
+    r = subprocess.run(["gh", "api", f"repos/{repo()}/labels", "-f", f"name={label}", "-f", f"color={colour}",
+                        "-f", f"description={desc}"], capture_output=True, text=True)
+    if r.returncode and "already_exists" not in r.stdout + r.stderr:
+        raise SystemExit(f"label {label}: {(r.stdout + r.stderr).strip()[:200]}")
     current = json.loads(gh("api", f"repos/{repo()}/issues/{issue}", "--jq", "[.labels[].name]"))
-    for l in others:
-        if l in current:
-            gh("issue", "edit", str(issue), "--remove-label", l)
-    gh("issue", "edit", str(issue), "--add-label", label)
+    for l in [l for l, _, _ in LABELS.values() if l != label and l in current]:
+        gh("api", "-X", "DELETE", f"repos/{repo()}/issues/{issue}/labels/{l}")
+    gh("api", f"repos/{repo()}/issues/{issue}/labels", "-f", f"labels[]={label}")
     if stage == "validated":
-        gh("issue", "close", str(issue), "--reason", "completed")
+        gh("api", "-X", "PATCH", f"repos/{repo()}/issues/{issue}", "-f", "state=closed", "-f", "state_reason=completed")
     print(f"#{issue}: {stage}")
 
 
