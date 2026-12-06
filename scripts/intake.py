@@ -54,6 +54,9 @@ LABELS = {  # issue form label -> field
     "Evaluation dataset reference (trained models only)": "dataset_uri",
     "Evaluation dataset version (trained models only)": "dataset_version",
     "Evaluation dataset SHA-256 (trained models only)": "dataset_sha256",
+    "Endpoint resource ID (classic ML models only)": "aml_endpoint",
+    "Target column and positive class (classic ML models only)": "target_column",
+    "Sensitive features to check fairness on (classic ML models only)": "sensitive_features",
 }
 # Required only in some cases, checked in check(): embedding_dimensions for embedding models; hosting, the connected
 # endpoint and the training evidence by source. "source" is optional for requests opened before the field existed
@@ -61,9 +64,13 @@ LABELS = {  # issue form label -> field
 CONNECTED_FIELDS = ["endpoint_url", "provider_model", "endpoint_auth", "data_location", "dpa_reference"]
 TRAINED_FIELDS = ["base_model", "lineage", "evaluation_record", "model_card", "dataset_uri", "dataset_version",
                   "dataset_sha256"]
+# A classic ML model (model type classification): trained by a team, served on its own Azure ML or Databricks endpoint
+# (connected), evaluated on the data owner's hold-out data shared read-only. No base model; no provider retirement date.
+CLASSIC_FIELDS = ["aml_endpoint", "target_column", "sensitive_features"]
+CLASSIC_PROFILES = {"classification"}
 OPTIONAL = ({"replaces", "embedding_dimensions", "source", "hosting", "key_secret", "deployment_name", "evaluation",
              "evaluators", "provider_retirement"}
-            | set(CONNECTED_FIELDS) | set(TRAINED_FIELDS))
+            | set(CONNECTED_FIELDS) | set(TRAINED_FIELDS) | set(CLASSIC_FIELDS))
 CATALOG, CONNECTED, TRAINED = ("Platform-provided (Foundry catalog)", "Third-party provider (connected)",
                                "Trained or fine-tuned by a team")
 FINE_TUNED = "Fine-tuned Azure OpenAI model, deployed in the hosting account"
@@ -71,13 +78,18 @@ CONNECTED_HOSTING = {   # hosting option -> connected provider recorded in model
     "Connected endpoint: Azure Databricks Model Serving": "databricks",
     "Connected endpoint: Google Gemini API or Vertex AI": "gemini",
     "Connected endpoint: other OpenAI-compatible endpoint": "openai-compatible",
+    "Connected endpoint: Azure Machine Learning online endpoint": "azureml",
 }
+ENTRA_PROVIDERS = {"databricks", "azureml"}   # providers the gateway reaches with its managed identity (Entra)
+AML_ENDPOINT_RE = re.compile(r"^/subscriptions/[0-9a-f-]{36}/resourceGroups/[^/]+/providers/Microsoft\.MachineLearningServices/"
+                             r"workspaces/[^/]+/onlineEndpoints/[^/]+$", re.I)
+AML_MODEL_RE = re.compile(r"^azureml:([a-zA-Z0-9][a-zA-Z0-9_.-]*):(\d+)$")
 HOSTING_REFUSED = {
     "Bring Your Own Weights in Foundry (preview)":
         "Bring Your Own Weights in Foundry is the target pattern for trained models but is in preview and not enabled "
         "on this platform yet; host the model on a connected endpoint meanwhile.",
 }
-MANAGED_IDENTITY = "Managed identity (Microsoft Entra; Azure Databricks)"
+MANAGED_IDENTITY = "Managed identity (Microsoft Entra; Azure Databricks, Azure Machine Learning)"
 KEY_VAULT = "API key held in Key Vault"
 KV_SECRET_RE = re.compile(r"^https://[a-z0-9-]{3,24}\.vault\.azure\.net/secrets/[A-Za-z0-9-]{1,127}(/[0-9a-f]{32})?/?$")
 SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
@@ -86,7 +98,8 @@ PROFILES_FILE = os.path.join(ROOT, "gateway", "model-evals", "profiles.yaml")
 CHOOSE = "Choose evaluators (below)"
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TEMPLATES = os.path.join(ROOT, "gateway", "model-evals", "templates")
-PROFILES = {"general-purpose": "openai", "reasoning": "openai", "embedding": "embeddings"}   # profile -> gateway api
+PROFILES = {"general-purpose": "openai", "reasoning": "openai", "embedding": "embeddings",
+            "classification": "score"}   # profile -> gateway api
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,62}$")
 VERSION_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}|\d+(\.\d+)*)$")
 
@@ -176,7 +189,40 @@ def source_errors(fields):
     if source == CONNECTED and any(fields.get(k) for k in TRAINED_FIELDS + ["deployment_name"]):
         errors.append("The **trained models only** section is filled in, but the source is a third-party provider: "
                       "empty it, or set the source to a trained model.")
-    if source == TRAINED:
+    classic = fields.get("profile") in CLASSIC_PROFILES
+    if classic:
+        if source != TRAINED or CONNECTED_HOSTING.get(hosting) not in ("azureml", "databricks"):
+            errors.append("A classic ML model (classification) is **trained by a team** and served on its **Azure Machine "
+                          "Learning or Databricks endpoint** (connected): set Model source and Hosting accordingly.")
+        for key in CLASSIC_FIELDS[1:] + ["lineage", "model_card", "dataset_uri", "dataset_version", "dataset_sha256"]:
+            if not fields.get(key):
+                errors.append(f"**{label_of(key)}** is empty: a classic ML model needs it.")
+        if CONNECTED_HOSTING.get(hosting) == "azureml":
+            if not AML_ENDPOINT_RE.match(fields.get("aml_endpoint", "")):
+                errors.append(f"**{label_of('aml_endpoint')}**: the endpoint's resource ID "
+                              "(/subscriptions/…/workspaces/<ws>/onlineEndpoints/<name>).")
+            m = AML_MODEL_RE.match(fields.get("provider_model", ""))
+            if not m:
+                errors.append("**Provider model ID**: the registered model version the endpoint serves, azureml:<name>:<version>.")
+            elif fields.get("model_version") and m.group(2) != fields["model_version"]:
+                errors.append(f"**Model version** {fields['model_version']} differs from the served model "
+                              f"{fields['provider_model']}.")
+            url = fields.get("endpoint_url", "")
+            if url and not re.match(r"^https://[a-z0-9-]+\.[a-z0-9]+\.inference\.ml\.azure\.com/score$", url):
+                errors.append(f"**Endpoint base URL** `{url}`: the endpoint's scoring URL, "
+                              "https://<endpoint>.<region>.inference.ml.azure.com/score.")
+        if " = " not in fields.get("target_column", " = "):
+            errors.append(f"**{label_of('target_column')}**: the column and the positive class, for example \"income = >50K\".")
+        uri = fields.get("dataset_uri", "")
+        if uri and not re.match(r"^https://[a-z0-9]{3,24}\.blob\.core\.windows\.net/\S+\.csv$", uri):
+            errors.append(f"**Evaluation dataset reference** `{uri}`: the hold-out data's https URL in Azure Storage, one "
+                          "CSV file, shared read-only with the pipeline.")
+        sha = fields.get("dataset_sha256", "")
+        if sha and not SHA256_RE.match(sha):
+            errors.append(f"**Evaluation dataset SHA-256** `{sha}`: 64 hexadecimal characters.")
+    elif any(fields.get(k) for k in CLASSIC_FIELDS):
+        errors.append("The **classic ML models only** section is filled in, but the model type isn't classification.")
+    if source == TRAINED and not classic:
         for key in TRAINED_FIELDS:
             if not fields.get(key):
                 errors.append(f"**{label_of(key)}** is empty: a trained model needs it.")
@@ -197,19 +243,24 @@ def source_errors(fields):
         if url and not re.match(r"^https://[^\s/]+(/\S*)?$", url):
             errors.append(f"**Endpoint base URL** `{url}`: an https URL.")
         pm = fields.get("provider_model", "")
-        if pm and (pm.lower().endswith("latest") or pm.lower() in ("auto", "default")):
+        if pm and (pm.lower().endswith("latest") or pm.lower() in ("auto", "default")) and not classic:
             errors.append(f"**Provider model ID** `{pm}`: give a versioned model, not an alias the provider can move.")
         auth = fields.get("endpoint_auth", "")
-        if auth == MANAGED_IDENTITY and CONNECTED_HOSTING[hosting] != "databricks":
-            errors.append("**Authentication**: managed identity works for Azure Databricks; other providers use an API "
-                          "key held in Key Vault.")
+        if auth == MANAGED_IDENTITY and CONNECTED_HOSTING[hosting] not in ENTRA_PROVIDERS:
+            errors.append("**Authentication**: managed identity works for Azure Databricks and Azure Machine Learning; "
+                          "other providers use an API key held in Key Vault.")
+        if CONNECTED_HOSTING[hosting] == "azureml" and auth != MANAGED_IDENTITY:
+            errors.append("**Authentication**: an Azure Machine Learning endpoint is called with the gateway's managed "
+                          "identity (the endpoint accepts Entra tokens only); no keys.")
         if auth == KEY_VAULT and not KV_SECRET_RE.match(fields.get("key_secret", "")):
             errors.append(f"**{label_of('key_secret')}**: the Key Vault secret URI "
                           "(https://<vault>.vault.azure.net/secrets/<name>).")
         if auth != KEY_VAULT and fields.get("key_secret"):
             errors.append("**Key Vault secret** is only for API-key authentication.")
         retire = fields.get("provider_retirement", "")
-        if not retire:
+        if not retire and classic:
+            pass   # a team's own model: no provider retires it; its retirement is the team's decision, by notice
+        elif not retire:
             errors.append(f"**{label_of('provider_retirement')}** is empty: the platform plans retirement from it.")
         elif not DATE_RE.match(retire):
             errors.append(f"**Provider retirement date** `{retire}`: a date, YYYY-MM-DD.")
@@ -288,15 +339,15 @@ def check(fields):
                 errors.append(f"**Replaces model** `{rep}` is '{state}': only a model in use (validated) can be replaced.")
             with open(os.path.join(os.path.dirname(gov_file[0]), "model.yaml"), encoding="utf-8") as fh:
                 rep_profile = (yaml.safe_load(fh) or {}).get("profile")
-            if (rep_profile == "embedding") != (fields.get("profile") == "embedding"):
+            if PROFILES.get(rep_profile) != PROFILES.get(fields.get("profile")):
                 errors.append(f"**Replaces model** `{rep}` is a {rep_profile} model: a model replaces one of the same kind.")
     choice = fields.get("evaluation", "")
     picked = chosen_evaluators(fields)
     if None in picked:
         errors.append("**Evaluators**: an option isn't recognised; tick only the listed evaluators.")
     if choice == CHOOSE:
-        if fields.get("profile") == "embedding":
-            errors.append("**Evaluation**: embedding models get the embedding checks; choose the default evaluation.")
+        if fields.get("profile") in ("embedding", "classification"):
+            errors.append(f"**Evaluation**: {fields['profile']} models get their own checks; choose the default evaluation.")
         elif not [e for e in picked if e]:
             errors.append("**Evaluation** is \"Choose evaluators\", but no evaluator is ticked.")
     elif [e for e in picked if e]:
@@ -359,6 +410,13 @@ def render(fields, issue, out_dir, requester):
                 else {"type": "key-vault", "secret": fields["key_secret"].rstrip("/")})
         model["connected"] = {"provider": CONNECTED_HOSTING[hosting], "endpoint": fields["endpoint_url"].rstrip("/"),
                               "auth": auth, "capacity": int(fields["capacity"]), "check_answers": True}
+        if fields["profile"] in CLASSIC_PROFILES:
+            # A classic ML model: structured features in, a prediction out. No text, so no content safety; the
+            # endpoint's resource ID lets the pipeline check which registered model version it serves (pinned).
+            model["model"] = {"format": "MLflow", "name": fields["provider_model"], "version": fields["model_version"]}
+            model["connected"]["check_answers"] = False
+            model["connected"]["resource_id"] = fields.get("aml_endpoint") or None
+            model["connected"]["served_model"] = fields["provider_model"]
     if fields["profile"] == "embedding":
         # The vector size is part of the version: an index built with one size can't be searched with another.
         model["embedding"] = {"dimensions": int(fields["embedding_dimensions"])}
@@ -377,20 +435,24 @@ def render(fields, issue, out_dir, requester):
         # Data leaves the platform's Azure boundary: model risk approves where it is processed and under what agreement.
         governance["connected"] = {"provider": CONNECTED_HOSTING[hosting], "endpoint": fields["endpoint_url"].rstrip("/"),
                                    "data_location": fields["data_location"], "agreement": fields["dpa_reference"],
-                                   "provider_retirement": fields["provider_retirement"]}
+                                   "provider_retirement": fields.get("provider_retirement") or None}
     if trained:
         # Evidence from the training platform. The dataset is referenced, never copied: the platform checks its
         # version and hash before each evaluation run, and a mismatch stops the run.
         governance["training"] = {
             "trained_by": fields["owner"].lstrip("@"),
-            "base_model": fields["base_model"],
+            "base_model": fields.get("base_model") or None,
             "hosting": "azure-openai-fine-tuned" if hosting == FINE_TUNED else CONNECTED_HOSTING[hosting],
             "lineage": fields["lineage"],
-            "evaluation_record": fields["evaluation_record"],
+            "evaluation_record": fields.get("evaluation_record") or None,
             "model_card": fields["model_card"],
             "dataset": {"uri": fields["dataset_uri"], "version": fields["dataset_version"],
                         "sha256": fields["dataset_sha256"].lower()},
         }
+        if fields["profile"] in CLASSIC_PROFILES:
+            target, positive = [x.strip() for x in fields["target_column"].split(" = ", 1)]
+            governance["training"]["target"] = {"column": target, "positive": positive}
+            governance["training"]["sensitive_features"] = [x.strip() for x in fields["sensitive_features"].split(",") if x.strip()]
     with open(os.path.join(folder, "governance.yaml"), "w", encoding="utf-8") as fh:
         fh.write(f"# Governance record of {name}, from intake request #{issue}. Owned by model risk (CODEOWNERS): changed\n"
                  "# only by a reviewed pull request. The requester can't approve it (check separation-of-duties).\n"
@@ -405,9 +467,12 @@ def render(fields, issue, out_dir, requester):
                  f"| Model type | {fields['profile']} |\n| Version | {fields['model_version']}, pinned (no automatic upgrade) |\n"
                  f"| Risk tier | {r['tier']} |\n| Owner | {fields['owner']} |\n\n"
                  f"## Intended use and limitations\n\n{fields['intended_use'].strip()}\n")
-    tests = ([{"input": "Reply with the single word OK.", "must_contain_any": ["OK"]}]
-             if fields["profile"] != "embedding"
-             else [{"embed": "hello world", "expect_dimensions": int(fields["embedding_dimensions"])}])
+    if fields["profile"] == "embedding":
+        tests = [{"embed": "hello world", "expect_dimensions": int(fields["embedding_dimensions"])}]
+    elif fields["profile"] in CLASSIC_PROFILES:
+        tests = [{"score_reachable": True}]   # the evaluation scores the hold-out data; smoke: the backend exists
+    else:
+        tests = [{"input": "Reply with the single word OK.", "must_contain_any": ["OK"]}]
     with open(os.path.join(folder, "tests.yaml"), "w", encoding="utf-8") as fh:
         fh.write("# Smoke tests run after deployment.\n" + yaml.safe_dump(tests, sort_keys=False))
     return folder
@@ -427,7 +492,14 @@ def build_pack(fields):
                 .replace("{dimensions}", fields.get("embedding_dimensions") or "null"))
     pk = yaml.safe_load(text)
     selection = "default evaluation for the model type"
-    if pk.get("kind") != "embedding":
+    if pk.get("kind") == "classification":
+        # The hold-out data: the data owner's file, shared read-only, pinned by version and SHA-256 (checked before
+        # every run); the target, the positive class and the sensitive features to check fairness on.
+        target, positive = [x.strip() for x in fields["target_column"].split(" = ", 1)]
+        pk["data"] = {"uri": fields["dataset_uri"], "version": fields["dataset_version"],
+                      "sha256": fields["dataset_sha256"].lower(), "target": target, "positive": positive,
+                      "sensitive_features": [x.strip() for x in fields["sensitive_features"].split(",") if x.strip()]}
+    elif pk.get("kind") != "embedding":
         judge, version = lifecycle_config.judge_pin(profile)
         pk["judge_model"], pk["judge_version"] = judge, version
         if fields.get("evaluation") == CHOOSE:
@@ -534,6 +606,11 @@ def evaluation_line(fields, r):
     if pk.get("kind") == "embedding":
         what = (f"embedding checks: {pk.get('expect_dimensions')}-dimension vectors, recall@{pk['recall']['k']} on a "
                 "frozen retrieval set, and latency")
+    elif pk.get("kind") == "classification":
+        d, f = pk["data"], pk["metrics"]["floors"]
+        what = (f"the hold-out data `{d['uri']}` (version {d['version']}, SHA-256 checked before every run), scored by "
+                f"both endpoints: {', '.join(f'{k} ≥ {v}' for k, v in f.items())}, accuracy gap across "
+                f"{', '.join(d['sensitive_features'])} ≤ {pk['fairness']['max_gap']}, and latency")
     else:
         what = (f"{selection}: {', '.join(sorted(pk['evaluators']))} (safety evaluators always; every answer must pass "
                 f"them), scored by judge `{pk['judge_model']}` version {pk['judge_version']}")

@@ -76,13 +76,19 @@ def smoke_models(env):
         acct = next((a for a in glob.glob(os.path.join(ROOT, "gateway", "foundry-accounts", m["account"], "account.yaml"))), None)
         rg = yaml.safe_load(open(acct, encoding="utf-8"))["resource_group"] if acct else env["gateway"]["resource_group"]
         sub = env["gateway"]["subscription_id"]
-        dep = arm_get(f"/subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.CognitiveServices/accounts/"
-                      f"{m['account']}/deployments/{m['deployment']}", "2025-06-01")
-        dep_state = dep.json().get("properties", {}).get("provisioningState") if dep.status_code == 200 else f"HTTP {dep.status_code}"
+        if m.get("connected"):
+            # A connected model has no deployment here: its endpoint belongs to the provider or the team. Its backend
+            # and kill switch are checked; the evaluation checks the endpoint itself (served version, auth mode).
+            dep_state = "Succeeded"
+            m["account"] = f"connected: {m['connected'].get('provider')}"
+        else:
+            dep = arm_get(f"/subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.CognitiveServices/accounts/"
+                          f"{m['account']}/deployments/{m['deployment']}", "2025-06-01")
+            dep_state = dep.json().get("properties", {}).get("provisioningState") if dep.status_code == 200 else f"HTTP {dep.status_code}"
         be = arm_get(f"{apim_path(env)}/backends/{m['backend_id']}", "2024-05-01")
         be_state = "registered" if be.status_code == 200 else f"HTTP {be.status_code}"
         ks = values.get(m["kill_switch"], "missing")
-        rows.append(f"| {name} | {m['account']} ({m['region']}) | {dep_state} | {be_state} | {ks} |")
+        rows.append(f"| {name} | {m['account']} ({m.get('region', '—')}) | {dep_state if not m.get('connected') else 'connected endpoint'} | {be_state} | {ks} |")
         # A retired model must be held at "retired" (else the gateway would still serve it); any other model is
         # active or suspended by operations.
         ks_ok = ks == "retired" if m.get("lifecycle") == "retired" else ks in ("active", "suspended")

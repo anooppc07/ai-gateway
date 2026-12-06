@@ -115,6 +115,22 @@ def load_pack(path):
     with open(path, encoding="utf-8") as fh:
         pack = yaml.safe_load(fh)
     pack["kind"] = pack.get("kind") or "chat"
+    if pack["kind"] == "classification":
+        for key in ("candidate", "pack_version", "data", "metrics", "fairness"):
+            if key not in pack:
+                sys.exit(f"{path}: '{key}' is required")
+        d = pack["data"]
+        for key in ("uri", "version", "sha256", "target", "positive", "sensitive_features"):
+            if key not in d:
+                sys.exit(f"{path}: data.{key} is required")
+        pack["dataset_sha256"] = str(d["sha256"]).lower()   # the approved hash; the run checks the file against it
+        pack["dataset_sha"] = pack["dataset_sha256"][:12]
+        pack["path"] = os.path.relpath(os.path.abspath(path), ROOT)
+        pack["baseline"] = pack.get("baseline") or None
+        if not pack["baseline"] and (pack.get("budget") or {}).get("max_latency_p95_s") is None:
+            sys.exit(f"{path}: a pack without a baseline needs budget.max_latency_p95_s")
+        pack["judge"], pack["judge_version"] = None, None
+        return pack
     required = ("candidate", "pack_version", "dataset") + (("corpus", "expect_dimensions", "recall") if pack["kind"] == "embedding" else ("evaluators",))
     for key in required:
         if key not in pack:
@@ -419,6 +435,8 @@ def run(path, out):
         sys.exit(f"{pack['candidate']} is '{state}': only an onboarded model is evaluated for validation.")
     if pack["kind"] == "embedding":
         return run_embedding(pack, out)
+    if pack["kind"] == "classification":
+        return run_classification(pack, out)
     return evaluate_chat(pack, out)
 
 
@@ -704,10 +722,271 @@ def run_embedding(pack, out):
         sys.exit(f"Platform evaluation failed: {pack['candidate']} vs {baseline_label(pack)}")
 
 
+# ---- classic ML (classification) ------------------------------------------------------------------------------------
+
+def azure_token(resource):
+    from azure.identity import AzureCliCredential
+    return AzureCliCredential(process_timeout=60).get_token(f"{resource}/.default").token
+
+
+def served_version(model):
+    """Which registered model version the endpoint of a connected Azure ML model serves (the deployment with the
+    largest traffic share), and its auth mode. Read through Azure Resource Manager with the pipeline identity."""
+    import requests
+    conn = model_yaml(model).get("connected") or {}
+    rid = conn.get("resource_id")
+    if conn.get("provider") != "azureml" or not rid:
+        return None, None, "not an Azure ML endpoint with a resource ID"
+    h = {"Authorization": f"Bearer {azure_token('https://management.azure.com')}"}
+    ep = requests.get(f"https://management.azure.com{rid}?api-version=2024-04-01", headers=h, timeout=60)
+    if ep.status_code != 200:
+        return None, None, f"endpoint {rid}: HTTP {ep.status_code} {ep.text[:200]}"
+    props = ep.json().get("properties") or {}
+    traffic = props.get("traffic") or {}
+    if not traffic:
+        return None, props.get("authMode"), "the endpoint routes no traffic"
+    dep = max(traffic, key=lambda k: traffic[k])
+    d = requests.get(f"https://management.azure.com{rid}/deployments/{dep}?api-version=2024-04-01", headers=h, timeout=60)
+    if d.status_code != 200:
+        return None, props.get("authMode"), f"deployment {dep}: HTTP {d.status_code}"
+    ref = ((d.json().get("properties") or {}).get("model") or "")
+    m = re.search(r"/models/([^/]+)/versions/([^/]+)$", ref) or re.match(r"^azureml:([^:]+):(\d+)$", ref)
+    served = f"azureml:{m.group(1)}:{m.group(2)}" if m else ref
+    return served, props.get("authMode"), f"deployment {dep} ({traffic[dep]}% of traffic)"
+
+
+def holdout(pack):
+    """The hold-out rows, read with the pipeline identity (Storage Blob Data Reader, granted by the data owner). The
+    file's SHA-256 must be the approved one: a changed file stops the run."""
+    import csv
+    import io
+    import requests
+    d = pack["data"]
+    r = requests.get(d["uri"], headers={"Authorization": f"Bearer {azure_token('https://storage.azure.com')}",
+                                        "x-ms-version": "2021-08-06"}, timeout=120)
+    if r.status_code != 200:
+        sys.exit(f"Hold-out data {d['uri']}: HTTP {r.status_code} (the pipeline needs read access, granted by its owner)")
+    digest = hashlib.sha256(r.content).hexdigest()
+    if digest != pack["dataset_sha256"]:
+        sys.exit(f"Hold-out data {d['uri']} has SHA-256 {digest}, not the approved {pack['dataset_sha256']}: the data "
+                 "changed since approval. The run stops; a new version of the data needs a new approval.")
+    rows = list(csv.DictReader(io.StringIO(r.content.decode("utf-8-sig"))))
+    n = int(pack.get("rows") or len(rows))
+    return rows[:n], digest, len(rows)
+
+
+def as_value(v):
+    try:
+        f = float(v)
+        return int(f) if f.is_integer() and "." not in v else f
+    except (TypeError, ValueError):
+        return v
+
+
+def score(model, columns, rows, batch):
+    """Scores rows on the model's endpoint (MLflow input format), with a Microsoft Entra token for Azure ML. Returns
+    the positive-class probability per row (or None where the model returns labels only)."""
+    import requests
+    conn = model_yaml(model)["connected"]
+    url = conn["endpoint"]
+    token = azure_token("https://ml.azure.com")
+    out = []
+    for i in range(0, len(rows), batch):
+        chunk = rows[i:i + batch]
+        body = {"input_data": {"columns": columns, "index": list(range(len(chunk))),
+                               "data": [[as_value(r[c]) for c in columns] for r in chunk]}}
+        resp = requests.post(url, json=body, headers={"Authorization": f"Bearer {token}"}, timeout=120)
+        if resp.status_code != 200:
+            sys.exit(f"{model}: scoring returned HTTP {resp.status_code}: {resp.text[:300]}")
+        preds = resp.json()
+        if isinstance(preds, dict):
+            preds = preds.get("predictions", preds.get("output", []))
+        out.extend(preds)
+    return out
+
+
+def single_row_latency(model, columns, rows, samples):
+    import requests
+    conn = model_yaml(model)["connected"]
+    token = azure_token("https://ml.azure.com")
+    lat = []
+    for r in rows[:samples]:
+        body = {"input_data": {"columns": columns, "index": [0], "data": [[as_value(r[c]) for c in columns]]}}
+        t0 = time.perf_counter()
+        resp = requests.post(conn["endpoint"], json=body, headers={"Authorization": f"Bearer {token}"}, timeout=60)
+        lat.append(time.perf_counter() - t0)
+        if resp.status_code != 200:
+            sys.exit(f"{model}: scoring returned HTTP {resp.status_code}")
+    return {"source": "pipeline, single-row calls to the endpoint", "latency_p50_s": round(pct(lat, 0.5), 3),
+            "latency_p95_s": round(pct(lat, 0.95), 3), "latency_samples": len(lat), "tokens_avg": None,
+            "measured_tokens": False, "cost_avg_usd": None}
+
+
+def auc(labels, probs):
+    """Area under the ROC curve (Mann-Whitney U, ties counted half)."""
+    pos = [p for y, p in zip(labels, probs) if y]
+    neg = [p for y, p in zip(labels, probs) if not y]
+    if not pos or not neg:
+        return None
+    order = sorted((p, i) for i, p in enumerate(pos + neg))
+    ranks, i = [0.0] * len(order), 0
+    while i < len(order):
+        j = i
+        while j + 1 < len(order) and order[j + 1][0] == order[i][0]:
+            j += 1
+        for k in range(i, j + 1):
+            ranks[order[k][1]] = (i + j) / 2 + 1
+        i = j + 1
+    r_pos = sum(ranks[:len(pos)])
+    return (r_pos - len(pos) * (len(pos) + 1) / 2) / (len(pos) * len(neg))
+
+
+def classification_scores(pack, rows, preds):
+    d = pack["data"]
+    classes = sorted({r[d["target"]] for r in rows})
+    if d["positive"] not in classes:
+        sys.exit(f"The positive class {d['positive']!r} isn't in the hold-out target column {d['target']!r}: {classes}")
+    y = [r[d["target"]] == d["positive"] for r in rows]
+    probs = None
+    if preds and isinstance(preds[0], list):           # predict_proba: one column per class, classes sorted
+        idx = classes.index(d["positive"])
+        probs = [float(p[idx]) for p in preds]
+        yhat = [p >= 0.5 for p in probs]
+    else:                                             # labels only: no AUC
+        yhat = [str(p) == d["positive"] for p in preds]
+    tp = sum(1 for a, b in zip(y, yhat) if a and b)
+    fp = sum(1 for a, b in zip(y, yhat) if not a and b)
+    fn = sum(1 for a, b in zip(y, yhat) if a and not b)
+    n = len(y)
+    acc = sum(1 for a, b in zip(y, yhat) if a == b) / n
+    prec = tp / (tp + fp) if tp + fp else 0.0
+    rec = tp / (tp + fn) if tp + fn else 0.0
+    f1 = 2 * prec * rec / (prec + rec) if prec + rec else 0.0
+    metrics = {"auc": round(auc(y, probs), 4) if probs else None, "accuracy": round(acc, 4),
+               "precision": round(prec, 4), "recall": round(rec, 4), "f1": round(f1, 4)}
+    fair = {}
+    for feat in d["sensitive_features"]:
+        groups = {}
+        for r, a, b in zip(rows, y, yhat):
+            g = groups.setdefault(r.get(feat, ""), [0, 0, 0])
+            g[0] += 1
+            g[1] += a == b
+            g[2] += b
+        big = {k: v for k, v in groups.items() if v[0] >= int(pack["fairness"].get("min_group", 30))}
+        accs = {k: round(v[1] / v[0], 4) for k, v in big.items()}
+        sel = {k: round(v[2] / v[0], 4) for k, v in big.items()}
+        fair[feat] = {"groups": {k: {"rows": big[k][0], "accuracy": accs[k], "selection_rate": sel[k]} for k in big},
+                      "accuracy_gap": round(max(accs.values()) - min(accs.values()), 4) if len(accs) > 1 else 0.0,
+                      "selection_rate_gap": round(max(sel.values()) - min(sel.values()), 4) if len(sel) > 1 else 0.0,
+                      "small_groups_left_out": sorted(k for k in groups if k not in big)}
+    return {"metrics": metrics, "fairness": fair, "rows": n, "positives": sum(y), "probabilities": probs is not None}
+
+
+def run_classification(pack, out):
+    d = pack["data"]
+    roles = ([("baseline", pack["baseline"])] if pack["baseline"] else []) + [("candidate", pack["candidate"])]
+    checks = {}
+    for role, model in roles:
+        served, auth_mode, where = served_version(model)
+        approved = (model_yaml(model).get("connected") or {}).get("served_model")
+        checks[role] = {"approved": approved, "served": served, "auth_mode": auth_mode, "where": where}
+        print(f"{role} {model}: serves {served} ({where}), auth {auth_mode}; approved {approved}")
+        if served != approved:
+            sys.exit(f"{model}'s endpoint serves {served}, not the approved {approved}: the run stops. A different "
+                     "version is a new request.")
+        if auth_mode and auth_mode != "AADToken":
+            sys.exit(f"{model}'s endpoint accepts {auth_mode}: it must accept only Microsoft Entra tokens (aad_token), so "
+                     "nobody can call it around the gateway with a key.")
+    rows, digest, total = holdout(pack)
+    columns = [c for c in rows[0].keys() if c != d["target"]]
+    print(f"hold-out data: {len(rows)} of {total} rows, SHA-256 {digest} (approved), target {d['target']} = {d['positive']}")
+    res = {}
+    for role, model in roles:
+        preds = score(model, columns, rows, int(pack.get("batch") or 200))
+        res[role] = classification_scores(pack, rows, preds)
+        res[role]["budget"] = single_row_latency(model, columns, rows, int(pack.get("latency_samples") or 30))
+    c, b = res["candidate"], res.get("baseline")
+    margin = float(pack.get("margin", 0.0))
+    rows_out, ok_all = [], True
+    for m in ("auc", "accuracy", "precision", "recall", "f1"):
+        cv = c["metrics"].get(m)
+        floor = (pack["metrics"].get("floors") or {}).get(m)
+        bv = b["metrics"].get(m) if b else None
+        f_ok = floor is None or (cv is not None and cv >= float(floor))
+        r_ok = bv is None or cv is None or cv >= bv - margin or m not in (pack["metrics"].get("floors") or {})
+        ok = f_ok and r_ok
+        ok_all = ok_all and ok
+        rows_out.append(f"| {m.upper() if m == 'auc' else m.capitalize()}{' (primary)' if m == pack['metrics'].get('primary') else ''} | "
+                        f"{'—' if bv is None else f'{bv:.3f}'} | {'n/a' if cv is None else f'{cv:.3f}'} | "
+                        f"{'—' if floor is None else ('✅' if f_ok else '❌') + f' (≥ {float(floor):.2f})'} | "
+                        f"{'n/a' if bv is None or m not in (pack['metrics'].get('floors') or {}) else ('✅' if r_ok else '❌') + f' (≥ {bv - margin:.3f})'} | "
+                        f"{'✅' if ok else '❌'} |")
+    max_gap = float(pack["fairness"]["max_gap"])
+    frows = []
+    for feat, fc in c["fairness"].items():
+        fb = (b["fairness"].get(feat) if b else None)
+        gap_ok = fc["accuracy_gap"] <= max_gap
+        wider_ok = fb is None or fc["accuracy_gap"] <= fb["accuracy_gap"] + margin
+        ok = gap_ok and wider_ok
+        ok_all = ok_all and ok
+        frows.append(f"| {feat} | {'—' if fb is None else f'{fb["accuracy_gap"]:.3f}'} | {fc['accuracy_gap']:.3f} "
+                     f"({', '.join(f'{k}: {v["accuracy"]:.2f}' for k, v in fc['groups'].items())}) | "
+                     f"{'✅' if gap_ok else '❌'} (≤ {max_gap:.2f}) | "
+                     f"{'n/a' if fb is None else ('✅' if wider_ok else '❌')} | {fc['selection_rate_gap']:.3f} | {'✅' if ok else '❌'} |")
+    # Latency only (no tokens or cost for a classic model): a ratio of the baseline's p95, or a fixed limit.
+    bud = pack.get("budget") or {}
+    cl, bl = c["budget"]["latency_p95_s"], (b["budget"]["latency_p95_s"] if b else None)
+    if bl:
+        limit, how = bl * float(bud.get("max_latency_p95_ratio", 1.5)), f"{float(bud.get('max_latency_p95_ratio', 1.5))}× baseline"
+    else:
+        limit, how = float(bud["max_latency_p95_s"]), "fixed limit"
+    budget_ok = cl <= limit
+    brows = [f"| p95 latency (s) | {'—' if bl is None else bl} | {cl} | {'✅' if budget_ok else '❌'} (≤ {limit:.3f}, {how}) |",
+             f"| p50 latency (s) | {'—' if not b else b['budget']['latency_p50_s']} | {c['budget']['latency_p50_s']} | reported |"]
+    verdict = ok_all and budget_ok
+    table = ("| Metric | Baseline | Candidate | Floor | No regression | Result |\n|---|---|---|---|---|---|\n"
+             + "\n".join(rows_out)
+             + "\n\n**Fairness** (accuracy gap between groups; the selection-rate gap is reported)\n\n"
+             "| Sensitive feature | Baseline gap | Candidate gap (accuracy per group) | Max gap | Not wider than baseline | Selection-rate gap | Result |\n"
+             "|---|---|---|---|---|---|---|\n" + "\n".join(frows))
+    budget = "| Measure | Baseline | Candidate | Check |\n|---|---|---|---|\n" + "\n".join(brows)
+    record = {"schema": "model-evaluation-record/1", "kind": "classification", "purpose": "validation",
+              "candidate": pack["candidate"], "baseline": pack["baseline"], "pack": pack["path"],
+              "pack_version": pack["pack_version"], "dataset_sha": pack["dataset_sha"], "dataset_sha256": digest,
+              "data": {"uri": d["uri"], "version": d["version"], "rows_scored": len(rows), "rows_total": total,
+                       "target": d["target"], "positive": d["positive"]},
+              "queries": len(rows), "judge": None, "judge_version": None, "margin": margin,
+              "served": checks, "verdict": "pass" if verdict else "fail",
+              "scores": {role: {"metrics": r["metrics"], "fairness": r["fairness"]} for role, r in res.items()},
+              "budget": {role: r["budget"] for role, r in res.items()}, "budget_ok": budget_ok,
+              "foundry": {"reports": {}}, "tables": {"scores": table, "budget": budget},
+              "requested_by": os.environ.get("GITHUB_ACTOR"), "commit": os.environ.get("GITHUB_SHA", "local"),
+              "run": os.environ.get("RUN_URL"),
+              "at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
+    with open(out, "w", encoding="utf-8") as fh:
+        json.dump(record, fh, indent=2)
+    summary(f"### Platform evaluation (classification): `{pack['candidate']}` (candidate) vs `{baseline_label(pack)}` (baseline)\n\n"
+            f"Hold-out `{d['uri']}` version {d['version']}: {len(rows)} rows scored, SHA-256 `{digest[:12]}` (approved) · "
+            f"served versions checked: " + ", ".join(f"{r} {v['served']}" for r, v in checks.items())
+            + f" · margin {margin:.0%}\n\n{table}\n\n**Latency** (single-row calls)\n\n{budget}\n\n"
+            f"**Verdict: {'PASS' if verdict else 'FAIL'}**" + ("" if verdict else ": the candidate stays onboarded; no validation is proposed."))
+    if not verdict:
+        sys.exit(f"Platform evaluation failed: {pack['candidate']} vs {baseline_label(pack)}")
+
+
 def change_log(pack):
     """What changes for consumers, against the model the candidate replaces: the definition fields that drive output and
     cost. Scores and budget are in their own tables."""
     cand = model_yaml(pack["candidate"])
+    if pack["kind"] == "classification":
+        def served(m):
+            return (model_yaml(m).get("connected") or {}).get("served_model")
+        if not pack["baseline"]:
+            return f"A new model: nothing is replaced. Serves `{served(pack['candidate'])}` on its connected endpoint."
+        return (f"| | {pack['baseline']} (replaced) | {pack['candidate']} (candidate) |\n|---|---|---|\n"
+                f"| Served model | `{served(pack['baseline'])}` | `{served(pack['candidate'])}` |\n"
+                f"| Endpoint | {(model_yaml(pack['baseline']).get('connected') or {}).get('endpoint')} | "
+                f"{(cand.get('connected') or {}).get('endpoint')} |")
     if not pack["baseline"]:
         return ("A new capability: no model is replaced, so there is nothing to compare. Model "
                 f"`{pack['candidate']}` {cand['model']['version']}, {cand['deployment']['sku']}, "
@@ -805,17 +1084,17 @@ def propose(path, record_file, blob):
 | Risk tier | {gov_doc.get('tier')} (AICOE record {gov_doc.get('tier_record')}) |
 | AI Impact Assessment | {gov_doc.get('aiia')} |
 | Affects people | {'**Yes**' if gov_doc.get('affects_people') else 'No'} |
-| Evaluation | {rec['queries']} queries, pack `{pack['path']}` v{pack['pack_version']} ({rec.get('selection') or ('embedding checks' if pack['kind'] == 'embedding' else 'pack evaluators')}), {('judge `' + str(pack['judge']) + '` version ' + str(rec.get('judge_version'))) if pack['judge'] else 'no judge (computed checks)'}, margin {rec['margin']:.0%} |
+| Evaluation | {rec['queries']} {'hold-out rows' if pack['kind'] == 'classification' else 'queries'}, pack `{pack['path']}` v{pack['pack_version']} ({rec.get('selection') or ('embedding checks' if pack['kind'] == 'embedding' else 'pack evaluators')}), {('judge `' + str(pack['judge']) + '` version ' + str(rec.get('judge_version'))) if pack['judge'] else 'no judge (computed checks)'}, margin {rec['margin']:.0%} |
 | Dataset (frozen) | SHA-256 `{rec.get('dataset_sha256', pack['dataset_sha256'])}` |
 | Run | {rec.get('run')} · {reports} |
 | Evidence (immutable) | `{blob}` in the records store |
 | Started by | @{rec.get('requested_by')} (can't approve this: check separation-of-duties) |
 
-**Scores** (pass rates with 95% confidence intervals; {rule})
+**Scores** ({'metrics on the hold-out data, computed by the pipeline' if pack['kind'] == 'classification' else 'pass rates with 95% confidence intervals'}; {rule})
 
 {rec['tables']['scores']}
 
-**Budget** ({'measured by the pipeline, one call per text' if pack['kind'] == 'embedding' else 'from the Foundry evaluation run'})
+**Budget** ({'measured by the pipeline, one call per text' if pack['kind'] == 'embedding' else 'single-row calls to each endpoint' if pack['kind'] == 'classification' else 'from the Foundry evaluation run'})
 
 {rec['tables']['budget']}
 
@@ -829,9 +1108,7 @@ def propose(path, record_file, blob):
 re-evaluations use the same pack and are compared with it; a drop beyond the margin opens an issue and sends the
 model back through evaluation. Recorded in `lifecycle.monitoring`.
 
-**Read this before approving:** {rec['queries']} queries prove the pipeline works, not the model's quality. With
-15 queries one answer moves a pass rate by about 7 points. A bank's validation pack needs a few hundred queries per
-use-case family, agreed with model risk.
+**Read this before approving:** {('the metrics come from ' + str(rec['queries']) + ' hold-out rows owned by the data team; check that they represent the population the model will be used on, and that the fairness groups are the ones that matter for this use case.') if pack['kind'] == 'classification' else (str(rec['queries']) + ' queries prove the pipeline works, not the model' + "'" + 's quality. With 15 queries one answer moves a pass rate by about 7 points. A validation pack needs a few hundred queries per use-case family, agreed with model risk.')}
 
 ## How to decide
 

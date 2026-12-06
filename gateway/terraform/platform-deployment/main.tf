@@ -16,33 +16,41 @@ resource "terraform_data" "model_definitions" {
       error_message = "A model's format must be one of its hosting account's formats (account.yaml)."
     }
     precondition {
-      condition     = alltrue([for n, m in local.models : contains(["openai", "embeddings"], m.api) && contains(["active", "deprecated"], m.status)])
-      error_message = "api must be 'openai' (chat models) or 'embeddings' (embedding models); status must be 'active' or 'deprecated'."
+      condition     = alltrue([for n, m in local.models : contains(["openai", "embeddings", "score"], m.api) && contains(["active", "deprecated"], m.status)])
+      error_message = "api must be 'openai' (chat models), 'embeddings' (embedding models) or 'score' (classic ML, connected); status must be 'active' or 'deprecated'."
     }
     precondition {
-      # The model type and the gateway API go together: an embedding model is called on /embeddings, every other
-      # model on /chat/completions. An embedding model records the vector size it returns.
+      # The model type and the gateway API go together: an embedding model is called on /embeddings, a classic ML
+      # model (classification) on /score, every other model on /chat/completions. An embedding model records the
+      # vector size it returns; a classic ML model is always a connected one.
       condition = alltrue([for n, m in local.models : (
         try(m.profile, "") == "embedding"
         ? m.api == "embeddings" && try(tonumber(m.embedding.dimensions), 0) > 0
+        : try(m.profile, "") == "classification" ? m.api == "score" && try(m.connected, null) != null
         : m.api == "openai"
       )])
-      error_message = "An embedding model (profile: embedding) needs api: embeddings and embedding.dimensions; any other model needs api: openai: ${join(", ", [for n, m in local.models : n if(try(m.profile, "") == "embedding") != (m.api == "embeddings")])}."
+      error_message = "An embedding model (profile: embedding) needs api: embeddings and embedding.dimensions; a classic ML model (classification) api: score on a connected endpoint; any other model api: openai: ${join(", ", [for n, m in local.models : n if !(try(m.profile, "") == "embedding" ? m.api == "embeddings" : try(m.profile, "") == "classification" ? m.api == "score" : m.api == "openai")])}."
     }
     precondition {
       # A connected model: an https endpoint of a known provider, a versioned provider model, and how the gateway
       # authenticates: managed identity (Azure Databricks) or a key held in Key Vault (a secret URI, never the key).
       condition = alltrue([for n, m in local.connected_models : (
-        contains(["databricks", "gemini", "openai-compatible"], try(m.connected.provider, "")) &&
+        contains(["databricks", "gemini", "openai-compatible", "azureml"], try(m.connected.provider, "")) &&
         startswith(try(m.connected.endpoint, ""), "https://") &&
-        try(m.model.format, "") == "OpenAI-compatible" &&
+        # LLMs: OpenAI-compatible. Classic ML (api score): an MLflow model on Azure ML (pinned azureml:<name>:<version>,
+        # checked against the endpoint by the evaluation) or Databricks.
+        (try(m.api, "openai") == "score" ? (
+          try(m.model.format, "") == "MLflow" && contains(["azureml", "databricks"], m.connected.provider) &&
+          (m.connected.provider != "azureml" || (can(regex("^azureml:[^:]+:[0-9]+$", try(m.connected.served_model, ""))) &&
+          can(regex("/onlineEndpoints/", try(m.connected.resource_id, "")))))
+        ) : try(m.model.format, "") == "OpenAI-compatible") &&
         !endswith(lower(try(m.model.name, "latest")), "latest") &&
         try(tonumber(m.connected.capacity), 0) > 0 && (
-          (try(m.connected.auth.type, "") == "managed-identity" && m.connected.provider == "databricks") ||
+          (try(m.connected.auth.type, "") == "managed-identity" && contains(["databricks", "azureml"], m.connected.provider)) ||
           (try(m.connected.auth.type, "") == "key-vault" && can(regex("^https://[a-z0-9-]+\\.vault\\.azure\\.net/secrets/", try(m.connected.auth.secret, ""))))
         )
       )])
-      error_message = "A connected model needs connected.provider (databricks, gemini, openai-compatible), an https connected.endpoint, model.format OpenAI-compatible with a versioned model.name, connected.capacity, and connected.auth: managed-identity (Azure Databricks only) or key-vault with a Key Vault secret URI: ${join(", ", keys(local.connected_models))}."
+      error_message = "A connected model needs connected.provider (databricks, gemini, openai-compatible, azureml), an https connected.endpoint, model.format OpenAI-compatible (LLMs) or MLflow (classic ML, api score, with connected.served_model azureml:<name>:<version> and connected.resource_id on Azure ML), a versioned model.name, connected.capacity, and connected.auth: managed-identity (Azure Databricks, Azure ML) or key-vault with a Key Vault secret URI: ${join(", ", keys(local.connected_models))}."
     }
     precondition {
       condition     = alltrue([for n, m in local.models : contains(["serving", "judge"], try(m.purpose, "serving"))])
@@ -50,8 +58,8 @@ resource "terraform_data" "model_definitions" {
     }
     # Phase 1 governance metadata, from the intake request: no model is onboarded without it.
     precondition {
-      condition     = alltrue([for n, m in local.models : contains(["general-purpose", "reasoning", "embedding"], try(m.profile, ""))])
-      error_message = "profile is required in model.yaml: general-purpose, reasoning or embedding (from the intake request)."
+      condition     = alltrue([for n, m in local.models : contains(["general-purpose", "reasoning", "embedding", "classification"], try(m.profile, ""))])
+      error_message = "profile is required in model.yaml: general-purpose, reasoning, embedding or classification (from the intake request)."
     }
     precondition {
       condition = alltrue([for n, m in local.models : (
@@ -93,7 +101,9 @@ resource "terraform_data" "model_definitions" {
     # Pinned versions: Azure must never swap the version that was evaluated and approved. A new version is
     # onboarded as its own model folder and evaluated before any project uses it.
     precondition {
-      condition     = alltrue([for n, m in local.models : try(m.deployment.version_upgrade, "") == "NoAutoUpgrade"])
+      # A connected model has no deployment here: its version is pinned on its endpoint (connected.served_model, checked
+      # before each evaluation) or by its versioned provider model ID.
+      condition     = alltrue([for n, m in local.foundry_models : try(m.deployment.version_upgrade, "") == "NoAutoUpgrade"])
       error_message = "deployment.version_upgrade must be NoAutoUpgrade: model versions are pinned and changed only through onboarding."
     }
     precondition {
@@ -177,7 +187,7 @@ resource "azurerm_api_management_backend" "connected" {
   api_management_name = data.azurerm_api_management.this.name
   resource_group_name = data.azurerm_api_management.this.resource_group_name
   protocol            = "http"
-  url                 = trimsuffix(each.value.connected.endpoint, "/")
+  url                 = trimsuffix(trimsuffix(each.value.connected.endpoint, "/"), each.value.connected.provider == "azureml" ? "/score" : "")
   description         = "Connected model ${each.key}: ${each.value.connected.provider} endpoint, provider model ${each.value.model.name}"
 
   dynamic "credentials" {

@@ -36,6 +36,7 @@ body:
       options:
         - Azure OpenAI (Foundry Models sold by Azure)
         - Azure Databricks
+        - Azure Machine Learning (a team's own model)
         - Google
         - Other provider (OpenAI-compatible endpoint)
     validations:
@@ -58,11 +59,14 @@ body:
     id: profile
     attributes:
       label: Model type
-      description: Chooses the evaluation pack.
+      description: >-
+        Chooses the evaluation pack. classification: a classic (tabular) ML model trained by a team, such as a
+        scikit-learn or XGBoost classifier, served on the team's Azure Machine Learning or Databricks endpoint.
       options:
         - general-purpose
         - reasoning
         - embedding
+        - classification
     validations:
       required: true
   - type: input
@@ -203,6 +207,7 @@ body:
         - "Connected endpoint: Azure Databricks Model Serving"
         - "Connected endpoint: Google Gemini API or Vertex AI"
         - "Connected endpoint: other OpenAI-compatible endpoint"
+        - "Connected endpoint: Azure Machine Learning online endpoint"
         - Bring Your Own Weights in Foundry (preview)
     validations:
       required: false
@@ -219,7 +224,8 @@ body:
       label: Endpoint base URL (connected endpoints only)
       description: >-
         The provider's OpenAI-compatible base URL, for example https://<workspace>.azuredatabricks.net/serving-endpoints
-        or https://generativelanguage.googleapis.com/v1beta/openai.
+        or https://generativelanguage.googleapis.com/v1beta/openai. A classic ML model: the endpoint's scoring URL, for
+        example https://<endpoint>.<region>.inference.ml.azure.com/score.
     validations:
       required: false
   - type: input
@@ -228,7 +234,8 @@ body:
       label: Provider model ID (connected endpoints only)
       description: >-
         The model name the provider expects in requests, with its version or snapshot (for example gemini-2.5-flash-001,
-        or the Databricks serving endpoint name). An alias that the provider can move to a newer model is refused.
+        or the Databricks serving endpoint name). An alias that the provider can move to a newer model is refused. A
+        classic ML model on Azure ML: the registered model version the endpoint serves, azureml:<name>:<version>.
     validations:
       required: false
   - type: dropdown
@@ -236,7 +243,7 @@ body:
     attributes:
       label: Authentication to the endpoint (connected endpoints only)
       options:
-        - Managed identity (Microsoft Entra; Azure Databricks)
+        - Managed identity (Microsoft Entra; Azure Databricks, Azure Machine Learning)
         - API key held in Key Vault
     validations:
       required: false
@@ -335,5 +342,38 @@ body:
     attributes:
       label: Evaluation dataset SHA-256 (trained models only)
       description: 64 hexadecimal characters. A run whose dataset doesn't match this hash is stopped.
+    validations:
+      required: false
+  - type: markdown
+    attributes:
+      value: |
+        ### Classic ML models only (model type classification)
+        The hold-out data stays with its owner, shared read-only with the platform's pipeline (Storage Blob Data Reader
+        on the container, or Delta Sharing). The evaluation dataset reference above is its https URL (one CSV file).
+        The endpoint must accept only Microsoft Entra tokens (Azure ML: auth mode aad_token), and the gateway's
+        managed identity needs permission to score on it.
+  - type: input
+    id: aml_endpoint
+    attributes:
+      label: Endpoint resource ID (classic ML models only)
+      description: >-
+        The endpoint's Azure resource ID, so the platform can check which model version it serves, for example
+        /subscriptions/<id>/resourceGroups/<rg>/providers/Microsoft.MachineLearningServices/workspaces/<ws>/onlineEndpoints/<name>
+    validations:
+      required: false
+  - type: input
+    id: target_column
+    attributes:
+      label: Target column and positive class (classic ML models only)
+      description: The column the model predicts in the hold-out data, and the class counted as positive, for example "income = >50K".
+      placeholder: income = >50K
+    validations:
+      required: false
+  - type: input
+    id: sensitive_features
+    attributes:
+      label: Sensitive features to check fairness on (classic ML models only)
+      description: Columns of the hold-out data, comma-separated; the evaluation compares the model's accuracy across their groups.
+      placeholder: sex, race
     validations:
       required: false
