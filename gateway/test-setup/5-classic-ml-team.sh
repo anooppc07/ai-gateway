@@ -75,7 +75,7 @@ for v in 1 2; do
   if [ -z "$STATE" ]; then
     # Smallest VM sizes first; another VM family when one runs out of quota (each family has its own core quota,
     # and Azure ML reserves extra cores for upgrades).
-    DEPLOYED=""
+    DEPLOYED=""; RECREATED=""
     for SKU in Standard_DS2_v2 Standard_F2s_v2 Standard_E2s_v3 Standard_D2as_v4; do
       cat > "$HOME/dep-v$v.yml" <<YAML
 \$schema: https://azuremlschemas.azureedge.net/latest/managedOnlineDeployment.schema.json
@@ -88,6 +88,16 @@ YAML
       echo "   deploying income-clf:$v to $EP on $SKU"
       if az ml online-deployment create -f "$HOME/dep-v$v.yml" -w $WS -g $RG --all-traffic -o none 2>/tmp/dep.err; then
         DEPLOYED=$SKU; break
+      fi
+      if grep -q "private link feature" /tmp/dep.err && [ -z "${RECREATED:-}" ]; then
+        # Created before the managed network existed: an endpoint made now uses it. It has no working deployment.
+        echo "   $EP predates the managed network: recreating it"
+        az ml online-endpoint delete -n $EP -w $WS -g $RG --yes -o none
+        az ml online-endpoint create -n $EP --auth-mode aad_token -w $WS -g $RG -o none
+        RECREATED=1
+        if az ml online-deployment create -f "$HOME/dep-v$v.yml" -w $WS -g $RG --all-traffic -o none 2>/tmp/dep.err; then
+          DEPLOYED=$SKU; break
+        fi
       fi
       if grep -q "Not enough quota" /tmp/dep.err; then
         echo "   no quota for $SKU, trying the next size"
