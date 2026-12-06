@@ -14,7 +14,7 @@
 #                                hold-out container (it reads the data, can't change it)
 # At the end it prints the values to put on the two onboarding requests.
 #
-# Cost: two Standard_DS2_v2 endpoint instances while they exist (delete with the commands printed at the end).
+# Cost: two Standard_DS3_v2 endpoint instances while they exist (delete with the commands printed at the end).
 set -euo pipefail
 S=3471ad5a-d8a8-4a80-b30b-668798733c14
 RG=rg-ai-gateway-sandbox
@@ -33,6 +33,18 @@ az extension add -n ml --upgrade -y -o none 2>/dev/null || true
 echo "== 1. The team's Azure ML workspace $WS"
 az ml workspace show -n $WS -g $RG -o none 2>/dev/null || az ml workspace create -n $WS -g $RG -l $LOC -o none
 WSID=$(az ml workspace show -n $WS -g $RG --query id -o tsv)
+# A managed online endpoint pulls the model from the workspace: with public network access off (a subscription policy
+# may set that), it needs either public access on, or the workspace's managed network (outbound internet allowed).
+PNA=$(az ml workspace show -n $WS -g $RG --query public_network_access -o tsv)
+ISO=$(az ml workspace show -n $WS -g $RG --query managed_network.isolation_mode -o tsv 2>/dev/null || echo "")
+echo "   public network access: $PNA, managed network: ${ISO:-none}"
+if [ "$PNA" != "Enabled" ] && [ "$ISO" != "allow_internet_outbound" ]; then
+  if ! az ml workspace update -n $WS -g $RG --public-network-access Enabled -o none 2>/tmp/pna.err; then
+    echo "   public access can't be enabled ($(head -c 200 /tmp/pna.err)); using the workspace's managed network"
+    az ml workspace update -n $WS -g $RG --managed-network allow_internet_outbound -o none
+    az ml workspace provision-network -n $WS -g $RG -o none
+  fi
+fi
 
 echo "== 2. Train v1 and v2 and write the hold-out file (public UCI Adult data)"
 python3 -m pip install -q --user "mlflow==2.*" "scikit-learn==1.5.*" pandas numpy
@@ -50,13 +62,19 @@ for v in 1 2; do
   EP=income-clf-v$v-$SFX
   az ml online-endpoint show -n $EP -w $WS -g $RG -o none 2>/dev/null \
     || az ml online-endpoint create -n $EP --auth-mode aad_token -w $WS -g $RG -o none
-  if ! az ml online-deployment show -n blue -e $EP -w $WS -g $RG -o none 2>/dev/null; then
+  STATE=$(az ml online-deployment show -n blue -e $EP -w $WS -g $RG --query provisioning_state -o tsv 2>/dev/null || echo "")
+  if [ -n "$STATE" ] && [ "$STATE" != "Succeeded" ]; then
+    echo "   deployment blue on $EP is $STATE: deleting it to deploy again"
+    az ml online-deployment delete -n blue -e $EP -w $WS -g $RG --yes -o none
+    STATE=""
+  fi
+  if [ -z "$STATE" ]; then
     cat > "$HOME/dep-v$v.yml" <<YAML
 \$schema: https://azuremlschemas.azureedge.net/latest/managedOnlineDeployment.schema.json
 name: blue
 endpoint_name: $EP
 model: azureml:income-clf:$v
-instance_type: Standard_DS2_v2
+instance_type: Standard_DS3_v2
 instance_count: 1
 YAML
     az ml online-deployment create -f "$HOME/dep-v$v.yml" -w $WS -g $RG --all-traffic -o none
