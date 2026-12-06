@@ -42,6 +42,9 @@ jobs:
       MERGED: ${{ github.event.pull_request.merged }}
       MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merged && github.event.pull_request.merge_commit_sha || github.event.pull_request.base.ref }}
       - name: Report the decision on the request
         run: |
           issue=$(sed -E 's#^intake/([0-9]+)-.*#\1#' <<<"$REF")
@@ -99,3 +102,5 @@ jobs:
             echo "**Next:** the platform deploys the model in dev; projects get it after evaluation and approval. From now on this request is a record: changes go by pull request."
           } > c.md
           gh issue comment "$issue" --body-file c.md
+          # The status comment that the pipeline keeps up to date from here on (deployed, evaluated, approval 2).
+          GITHUB_REPOSITORY="$GH_REPO" python3 scripts/onboarding_status.py set "$issue" approved "by ${approvers:-the approvers}" "$PR_URL"
