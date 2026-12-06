@@ -33,24 +33,18 @@ az extension add -n ml --upgrade -y -o none 2>/dev/null || true
 echo "== 1. The team's Azure ML workspace $WS"
 az ml workspace show -n $WS -g $RG -o none 2>/dev/null || az ml workspace create -n $WS -g $RG -l $LOC -o none
 WSID=$(az ml workspace show -n $WS -g $RG --query id -o tsv)
-# A managed online endpoint pulls the model from the workspace: with public network access off (a subscription policy
-# may set that), it needs either public access on, or the workspace's managed network (outbound internet allowed).
-PNA=$(az ml workspace show -n $WS -g $RG --query public_network_access -o tsv)
+# The workspace stays private (no public network access). A managed online endpoint's deployment reaches the
+# workspace's storage and registry through the workspace's managed network (private endpoints Azure ML creates),
+# with outbound internet allowed for the model's packages. Inbound, the endpoint is called with Entra tokens only.
 ISO=$(az ml workspace show -n $WS -g $RG --query managed_network.isolation_mode -o tsv 2>/dev/null || echo "")
-echo "   public network access: $PNA, managed network: ${ISO:-none}"
-if [ "$PNA" != "Enabled" ] && [ "$ISO" != "allow_internet_outbound" ]; then
-  az ml workspace update -n $WS -g $RG --public-network-access Enabled -o none 2>/tmp/pna.err || true
-  sleep 20
-  PNA=$(az ml workspace show -n $WS -g $RG --query public_network_access -o tsv)
-  if [ "$PNA" != "Enabled" ]; then
-    # A policy keeps public access off: deployments then reach the workspace through its managed network.
-    echo "   public access stays $PNA (a policy?): switching the workspace to a managed network (allow internet outbound)"
-    az ml workspace update -n $WS -g $RG --managed-network allow_internet_outbound -o none
-    echo "   provisioning the managed network (5-10 minutes)"
-    az ml workspace provision-network -n $WS -g $RG -o none
-  fi
-  echo "   now: public network access $(az ml workspace show -n $WS -g $RG --query public_network_access -o tsv), managed network $(az ml workspace show -n $WS -g $RG --query managed_network.isolation_mode -o tsv)"
+echo "   public network access: $(az ml workspace show -n $WS -g $RG --query public_network_access -o tsv), managed network: ${ISO:-none}"
+if [ "$ISO" != "allow_internet_outbound" ] && [ "$ISO" != "allow_only_approved_outbound" ]; then
+  echo "   switching the workspace to a managed network (allow internet outbound)"
+  az ml workspace update -n $WS -g $RG --managed-network allow_internet_outbound -o none
 fi
+echo "   provisioning the managed network (5-10 minutes the first time)"
+az ml workspace provision-network -n $WS -g $RG -o none
+echo "   managed network: $(az ml workspace show -n $WS -g $RG --query managed_network.isolation_mode -o tsv)"
 
 echo "== 2. Train v1 and v2 and write the hold-out file (public UCI Adult data)"
 if [ -f "$HOME/classic-ml-out/test.csv" ] && [ -d "$HOME/classic-ml-out/model_v1" ] && [ -d "$HOME/classic-ml-out/model_v2" ]; then
