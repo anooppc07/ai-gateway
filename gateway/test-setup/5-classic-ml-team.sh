@@ -26,6 +26,7 @@ APIM=apim-sbx-$SFX
 PIPELINE_ID=id-sbx-pipeline
 EP1=income-clf-v1-$SFX
 EP2=income-clf-v2-$SFX
+MODEL=income-classifier   # registered model name (versions 1 and 2)
 HERE=$(cd "$(dirname "$0")" && pwd)
 az account set --subscription $S
 az extension add -n ml --upgrade -y -o none 2>/dev/null || true
@@ -53,7 +54,8 @@ az ml workspace provision-network -n $WS -g $RG -o none
 echo "   managed network: $(az ml workspace show -n $WS -g $RG --query managed_network.isolation_mode -o tsv)"
 
 echo "== 2. Train v1 and v2 and write the hold-out file (public UCI Adult data)"
-if [ -f "$HOME/classic-ml-out/test.csv" ] && [ -d "$HOME/classic-ml-out/model_v1" ] && [ -d "$HOME/classic-ml-out/model_v2" ]; then
+if [ -f "$HOME/classic-ml-out/test.csv" ] && grep -qs azureml-ai-monitoring "$HOME/classic-ml-out/model_v1/requirements.txt" \
+   && grep -qs azureml-ai-monitoring "$HOME/classic-ml-out/model_v2/requirements.txt"; then
   echo "   already trained (re-run): keeping $HOME/classic-ml-out"; cat "$HOME/classic-ml-out.log" 2>/dev/null || true
 else
   python3 -m pip install -q --user "mlflow==2.*" "scikit-learn==1.5.*" pandas numpy
@@ -62,8 +64,8 @@ fi
 
 echo "== 3. Register both as MLflow models in the team's workspace"
 for v in 1 2; do
-  az ml model show -n income-clf --version $v -w $WS -g $RG -o none 2>/dev/null \
-    || az ml model create -n income-clf --version $v --type mlflow_model --path "$HOME/classic-ml-out/model_v$v" \
+  az ml model show -n $MODEL --version $v -w $WS -g $RG -o none 2>/dev/null \
+    || az ml model create -n $MODEL --version $v --type mlflow_model --path "$HOME/classic-ml-out/model_v$v" \
          -w $WS -g $RG -o none
 done
 
@@ -87,11 +89,11 @@ for v in 1 2; do
 \$schema: https://azuremlschemas.azureedge.net/latest/managedOnlineDeployment.schema.json
 name: blue
 endpoint_name: $EP
-model: azureml:income-clf:$v
+model: azureml:$MODEL:$v
 instance_type: $SKU
 instance_count: 1
 YAML
-      echo "   deploying income-clf:$v to $EP on $SKU"
+      echo "   deploying $MODEL:$v to $EP on $SKU"
       if az ml online-deployment create -f "$HOME/dep-v$v.yml" -w $WS -g $RG --all-traffic -o none 2>/tmp/dep.err; then
         DEPLOYED=$SKU; break
       fi
@@ -160,7 +162,7 @@ for v in 1 2; do
   EP=income-clf-v$v-$SFX
   echo "--- income-clf-v$v"
   echo "Endpoint base URL:        $(az ml online-endpoint show -n $EP -w $WS -g $RG --query scoring_uri -o tsv)"
-  echo "Provider model ID:        azureml:income-clf:$v"
+  echo "Provider model ID:        azureml:$MODEL:$v"
   echo "Endpoint resource ID:     $(az ml online-endpoint show -n $EP -w $WS -g $RG --query id -o tsv)"
 done
 echo "--- both"

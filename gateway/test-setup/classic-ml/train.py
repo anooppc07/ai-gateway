@@ -76,6 +76,8 @@ for name, model in models.items():
     path = os.path.join(out, f"model_{name}")
     shutil.rmtree(path, ignore_errors=True)   # a re-run writes the model again (same data and seed: the same model)
     sig = infer_signature(X.head(50), model.predict_proba(X.head(50)))
+    # Azure ML's no-code MLflow serving imports azureml.ai.monitoring (data collection): it must be in the model's
+    # own package list, or the container fails at start.
     mlflow.sklearn.save_model(model, path, signature=sig, pyfunc_predict_fn="predict_proba",
-                              input_example=X.head(3))
+                              input_example=X.head(3), extra_pip_requirements=["azureml-ai-monitoring"])
     print(f"MLflow model: {path}")
