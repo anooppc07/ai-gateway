@@ -47,8 +47,12 @@ if [ "$PNA" != "Enabled" ] && [ "$ISO" != "allow_internet_outbound" ]; then
 fi
 
 echo "== 2. Train v1 and v2 and write the hold-out file (public UCI Adult data)"
-python3 -m pip install -q --user "mlflow==2.*" "scikit-learn==1.5.*" pandas numpy
-python3 "$HERE/classic-ml/train.py" "$HOME/classic-ml-out" | tee "$HOME/classic-ml-out.log"
+if [ -f "$HOME/classic-ml-out/test.csv" ] && [ -d "$HOME/classic-ml-out/model_v1" ] && [ -d "$HOME/classic-ml-out/model_v2" ]; then
+  echo "   already trained (re-run): keeping $HOME/classic-ml-out"; cat "$HOME/classic-ml-out.log" 2>/dev/null || true
+else
+  python3 -m pip install -q --user "mlflow==2.*" "scikit-learn==1.5.*" pandas numpy
+  python3 "$HERE/classic-ml/train.py" "$HOME/classic-ml-out" | tee "$HOME/classic-ml-out.log"
+fi
 
 echo "== 3. Register both as MLflow models in the team's workspace"
 for v in 1 2; do

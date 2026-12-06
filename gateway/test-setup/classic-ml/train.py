@@ -12,6 +12,7 @@ accuracy gap across sex and race, so the evaluation pack's thresholds can be set
 """
 import hashlib
 import os
+import shutil
 import sys
 
 import mlflow
@@ -73,6 +74,7 @@ for name, model in models.items():
     print(f"{name}: auc {roc_auc_score(yt == '>50K', proba):.3f} accuracy {accuracy_score(yt, pred):.3f} "
           f"f1 {f1_score(yt == '>50K', pred == '>50K'):.3f} accuracy gap {gaps}")
     path = os.path.join(out, f"model_{name}")
+    shutil.rmtree(path, ignore_errors=True)   # a re-run writes the model again (same data and seed: the same model)
     sig = infer_signature(X.head(50), model.predict_proba(X.head(50)))
     mlflow.sklearn.save_model(model, path, signature=sig, pyfunc_predict_fn="predict_proba",
                               input_example=X.head(3))
