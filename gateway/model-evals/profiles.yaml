@@ -16,6 +16,9 @@ profiles:
   reasoning:
     template: reasoning
     reference_model: gpt-5-mini
+  classification:
+    template: classification
+    reference_model: null      # classic ML: the baseline is the model replaced (the team's current version)
   embedding:
     template: embedding
     reference_model: text-embedding-3-small   # validated 2026-12-04 (PR #55): the first embedding model

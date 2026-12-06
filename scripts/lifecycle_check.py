@@ -101,7 +101,11 @@ def check(out_file):
                 continue
             f = {"model": name, "account": account, "version": str(model["model"]["version"]), "state": state,
                  "judge": name in judges, "source": "", "status": "", "date": None}
-            if model.get("connected"):
+            if model.get("connected") and model.get("api") == "score":
+                # A team's own classic ML model: no provider retires it; its retirement is the team's notice.
+                f["source"] = "team-owned (no provider date)"
+                date, status = None, "team-owned"
+            elif model.get("connected"):
                 f["source"] = "connected: governance.yaml connected.provider_retirement"
                 date, status = as_date((gov.get("connected") or {}).get("provider_retirement")), ""
             else:
@@ -127,6 +131,8 @@ def check(out_file):
             notice = life.get("retirement") or {}
             if status.lower() in DEPRECATED:
                 f["finding"] = "deprecated"
+            elif status == "team-owned":
+                f["finding"] = "ok"
             elif date is None:
                 f["finding"] = "unknown"
             elif state == "retiring":

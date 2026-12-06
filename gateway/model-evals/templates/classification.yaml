@@ -1,0 +1,35 @@
+# Evaluation pack template for classic ML classifiers (scikit-learn, XGBoost, ... as MLflow models), served on the
+# team's Azure Machine Learning (or Databricks) endpoint and connected to the gateway. The intake writes
+# gateway/model-evals/<candidate>.yaml from it, adding the hold-out data (data:) from the request. Model risk owns the
+# template and approves each pack in the onboarding pull request; the thresholds can be changed there.
+#
+# How it is measured: the pipeline reads the hold-out CSV (shared read-only by its owner), checks its SHA-256 against
+# the approved one (a mismatch stops the run), checks that each endpoint serves the approved model version, sends the
+# same rows to the candidate and the baseline endpoints, and computes the metrics itself. No judge model.
+#   metrics      on the positive class: AUC (from probabilities), accuracy, precision, recall, F1. Each at least its
+#                floor and, with a baseline, not below the baseline's minus margin.
+#   fairness     for each sensitive feature, the gap between its groups' accuracy (largest minus smallest, groups of at
+#                least min_group rows): at most max_gap, and with a baseline not wider than the baseline's plus margin.
+#                The selection-rate gap (demographic parity difference) is reported too.
+#   budget       p95 latency of a single-row call: a ratio of the baseline's or, without one, a fixed limit.
+kind: classification
+candidate: {candidate}
+baseline: {baseline}
+pack_version: 1
+rows: 2000                       # hold-out rows scored (the first N, so every run uses the same rows)
+batch: 200                       # rows per scoring call
+latency_samples: 30              # single-row calls timed for latency
+metrics:
+  primary: auc
+  floors:
+    auc: 0.80
+    accuracy: 0.80
+    f1: 0.50
+margin: 0.02                     # no regression against the baseline beyond this
+fairness:
+  metric: accuracy
+  max_gap: 0.15
+  min_group: 50
+budget:
+  max_latency_p95_ratio: 1.5
+  max_latency_p95_s: 2.0         # no baseline: fixed limit
