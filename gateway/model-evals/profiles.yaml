@@ -18,7 +18,7 @@ profiles:
     reference_model: gpt-5-mini
   embedding:
     template: embedding
-    reference_model: null
+    reference_model: text-embedding-3-small   # validated 2026-12-04 (PR #55): the first embedding model
 # Evaluators a requester may choose ("Choose evaluators" on the form): form label -> Foundry built-in evaluator.
 choosable:
   Relevance: relevance
