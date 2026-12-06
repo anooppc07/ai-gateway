@@ -14,7 +14,7 @@
 #                                hold-out container (it reads the data, can't change it)
 # At the end it prints the values to put on the two onboarding requests.
 #
-# Cost: two Standard_DS3_v2 endpoint instances while they exist (delete with the commands printed at the end).
+# Cost: two small endpoint instances (Standard_DS2_v2 or the next size with quota) while they exist (delete with the commands printed at the end).
 set -euo pipefail
 S=3471ad5a-d8a8-4a80-b30b-668798733c14
 RG=rg-ai-gateway-sandbox
@@ -39,11 +39,17 @@ PNA=$(az ml workspace show -n $WS -g $RG --query public_network_access -o tsv)
 ISO=$(az ml workspace show -n $WS -g $RG --query managed_network.isolation_mode -o tsv 2>/dev/null || echo "")
 echo "   public network access: $PNA, managed network: ${ISO:-none}"
 if [ "$PNA" != "Enabled" ] && [ "$ISO" != "allow_internet_outbound" ]; then
-  if ! az ml workspace update -n $WS -g $RG --public-network-access Enabled -o none 2>/tmp/pna.err; then
-    echo "   public access can't be enabled ($(head -c 200 /tmp/pna.err)); using the workspace's managed network"
+  az ml workspace update -n $WS -g $RG --public-network-access Enabled -o none 2>/tmp/pna.err || true
+  sleep 20
+  PNA=$(az ml workspace show -n $WS -g $RG --query public_network_access -o tsv)
+  if [ "$PNA" != "Enabled" ]; then
+    # A policy keeps public access off: deployments then reach the workspace through its managed network.
+    echo "   public access stays $PNA (a policy?): switching the workspace to a managed network (allow internet outbound)"
     az ml workspace update -n $WS -g $RG --managed-network allow_internet_outbound -o none
+    echo "   provisioning the managed network (5-10 minutes)"
     az ml workspace provision-network -n $WS -g $RG -o none
   fi
+  echo "   now: public network access $(az ml workspace show -n $WS -g $RG --query public_network_access -o tsv), managed network $(az ml workspace show -n $WS -g $RG --query managed_network.isolation_mode -o tsv)"
 fi
 
 echo "== 2. Train v1 and v2 and write the hold-out file (public UCI Adult data)"
@@ -73,15 +79,30 @@ for v in 1 2; do
     STATE=""
   fi
   if [ -z "$STATE" ]; then
-    cat > "$HOME/dep-v$v.yml" <<YAML
+    # Smallest VM sizes first; another VM family when one runs out of quota (each family has its own core quota,
+    # and Azure ML reserves extra cores for upgrades).
+    DEPLOYED=""
+    for SKU in Standard_DS2_v2 Standard_F2s_v2 Standard_E2s_v3 Standard_D2as_v4; do
+      cat > "$HOME/dep-v$v.yml" <<YAML
 \$schema: https://azuremlschemas.azureedge.net/latest/managedOnlineDeployment.schema.json
 name: blue
 endpoint_name: $EP
 model: azureml:income-clf:$v
-instance_type: Standard_DS3_v2
+instance_type: $SKU
 instance_count: 1
 YAML
-    az ml online-deployment create -f "$HOME/dep-v$v.yml" -w $WS -g $RG --all-traffic -o none
+      echo "   deploying income-clf:$v to $EP on $SKU"
+      if az ml online-deployment create -f "$HOME/dep-v$v.yml" -w $WS -g $RG --all-traffic -o none 2>/tmp/dep.err; then
+        DEPLOYED=$SKU; break
+      fi
+      if grep -q "Not enough quota" /tmp/dep.err; then
+        echo "   no quota for $SKU, trying the next size"
+        az ml online-deployment delete -n blue -e $EP -w $WS -g $RG --yes -o none 2>/dev/null || true
+      else
+        cat /tmp/dep.err; exit 1
+      fi
+    done
+    [ -n "$DEPLOYED" ] || { echo "No VM size had quota: request quota for one of them (aka.ms/oe-tsg#error-outofquota)"; exit 1; }
   fi
 done
 
