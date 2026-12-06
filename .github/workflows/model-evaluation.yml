@@ -38,6 +38,7 @@ permissions:
   contents: write        # the validation pull request's branch
   pull-requests: write
   actions: write         # start ci and the plan on that branch
+  issues: write          # onboarding status on the request issue
 
 concurrency:
   group: model-evaluation-${{ inputs.candidate || github.event.workflow_run.head_sha }}
@@ -116,6 +117,7 @@ jobs:
       - name: Evaluate the candidate against the model it would replace
         id: run
         run: |
+          python scripts/onboarding_status.py model "${{ matrix.candidate }}" evaluating "against $(python3 -c "import yaml;print(yaml.safe_load(open('$PACK')).get('baseline') or 'fixed thresholds')" 2>/dev/null)" "$RUN_URL" || echo "::warning::onboarding status not updated"
           [ -f "$PACK" ] || { echo "::error::No evaluation pack $PACK"; exit 1; }
           rc=0; python scripts/model_eval.py run "$PACK" "$RUNNER_TEMP/evaluation.json" || rc=$?
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
@@ -134,6 +136,10 @@ jobs:
         run: |
           echo "::error::The evaluation failed (see the summary). The candidate stays onboarded; no validation is proposed. The result is kept as evidence."
           exit 1
+      - name: Tell the request that the evaluation failed
+        if: failure()
+        run: |
+          python scripts/onboarding_status.py model "${{ matrix.candidate }}" failed "see the run summary for the scores${{ steps.record.outputs.blob && format('; evidence records/{0}', steps.record.outputs.blob) || '' }}" "$RUN_URL" || true
       - name: Propose validation (pull request for model risk)
         run: |
           model=${{ matrix.candidate }}
@@ -155,3 +161,4 @@ jobs:
           gh workflow run model-judge-change.yml --ref "$branch" -f base="${base:-main}" || echo "::warning::model-judge-change not started (it can be started by hand only once it is on main)"
           gh workflow run model-platform-deployment.yml --ref "$branch" -f plan_only=true
           echo "Validation pull request: $url" >> "$GITHUB_STEP_SUMMARY"
+          python scripts/onboarding_status.py model "$model" evidence "the evaluation passed: approve or reject the evidence pull request" "$url" || echo "::warning::onboarding status not updated"

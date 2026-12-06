@@ -31,6 +31,7 @@ on:
 permissions:
   id-token: write
   contents: read
+  issues: write          # onboarding status on the request issue
   pull-requests: read   # decision records (_models)
 
 concurrency:

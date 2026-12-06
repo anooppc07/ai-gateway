@@ -16,6 +16,7 @@ on:
 permissions:
   id-token: write
   contents: read
+  issues: write          # onboarding status on the request issue
   pull-requests: read   # decision records: the merged pull request and its approvals
 
 defaults:
@@ -97,3 +98,5 @@ jobs:
           python scripts/record.py build "$RUNNER_TEMP/records" | tee records.txt
           python scripts/record.py upload "$RUNNER_TEMP/records"
           { echo "### Decision records (${{ inputs.environment }})"; echo; sed 's/^/- /' records.txt; } >> "$GITHUB_STEP_SUMMARY"
+          # Onboarding status on each request issue: deployed for evaluation, or validated (dev tracks the request).
+          if [ "$ENVIRONMENT" = dev ]; then python scripts/onboarding_status.py from-records "$RUNNER_TEMP/records" "$ENVIRONMENT" "$RUN_URL" || echo "::warning::onboarding status not updated"; fi
