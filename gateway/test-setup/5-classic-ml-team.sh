@@ -39,6 +39,12 @@ WSID=$(az ml workspace show -n $WS -g $RG --query id -o tsv)
 ISO=$(az ml workspace show -n $WS -g $RG --query managed_network.isolation_mode -o tsv 2>/dev/null || echo "")
 echo "   public network access: $(az ml workspace show -n $WS -g $RG --query public_network_access -o tsv), managed network: ${ISO:-none}"
 if [ "$ISO" != "allow_internet_outbound" ] && [ "$ISO" != "allow_only_approved_outbound" ]; then
+  # Azure ML enables a managed network only on a workspace with no online endpoints: delete any left by an earlier
+  # run (they could never deploy without it). They are created again in step 4.
+  for E in $(az ml online-endpoint list -w $WS -g $RG --query "[].name" -o tsv); do
+    echo "   deleting endpoint $E (made before the managed network)"
+    az ml online-endpoint delete -n $E -w $WS -g $RG --yes -o none
+  done
   echo "   switching the workspace to a managed network (allow internet outbound)"
   az ml workspace update -n $WS -g $RG --managed-network allow_internet_outbound -o none
 fi
