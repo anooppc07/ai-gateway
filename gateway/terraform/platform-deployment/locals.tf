@@ -65,6 +65,9 @@ locals {
       region       = local.accounts[m.account].region
       deployment   = try(m.deployment.name, null) # null for a connected model
       capacity_tpm = try(m.connected.capacity, m.deployment.capacity) * 1000
+      # A classic ML model (api score) has no tokens: its capacity is calls per minute, in thousands like TPM
+      # (connected.capacity 1 = 1,000 calls per minute). Projects' calls_per_minute share it.
+      capacity_cpm = m.api == "score" ? try(m.connected.capacity, 0) * 1000 : null
       guardrail    = try(m.guardrail, "provider's own (connected model); answers checked by Content Safety")
       # Connected model: where the gateway sends calls and how it authenticates (never the key itself). Projects'
       # routing tables read provider_model and auth.
