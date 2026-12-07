@@ -8,7 +8,27 @@ sponsor: Platform team
 intake_issue: 65
 requested_by: anooppc07
 lifecycle:
-  state: onboarded
+  state: validated
+  replaces: income-clf-v1
+  evaluation:
+    verdict: pass
+    pack: gateway/model-evals/income-clf-v2.yaml v1
+    baseline: income-clf-v1
+    baseline_role: replaced
+    baseline_version: '1'
+    dataset_sha256: 593f1cb8515d18bce6b270915c79a0f3529b2153be14b745fbf35b373b1520d3
+    queries: 2000
+    judge: null
+    judge_version: null
+    run: https://github.com/anooppc07/ai-gateway/actions/runs/47776214560
+    record: dev/evaluations/income-clf-v2/20261207T080554Z-run47776214560.json
+    at: '2026-12-07T08:05:54+00:00'
+  rollback_target: income-clf-v1
+  monitoring:
+    baseline_record: dev/evaluations/income-clf-v2/20261207T080554Z-run47776214560.json
+    pack: gateway/model-evals/income-clf-v2.yaml v1
+    recheck: scheduled re-evaluation with the same pack, compared with baseline_record;
+      a drop beyond the pack's margin opens an issue
 source: project-trained
 connected:
   provider: azureml
