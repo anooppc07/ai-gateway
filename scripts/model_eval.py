@@ -976,7 +976,7 @@ def run_classification(pack, out):
         res[role]["budget"] = single_row_latency(model, columns, rows, int(pack.get("latency_samples") or 30))
     c, b = res["candidate"], res.get("baseline")
     margin = float(pack.get("margin", 0.0))
-    rows_out, ok_all, checks = [], True, []
+    rows_out, ok_all, vchecks = [], True, []
     for m in ("auc", "accuracy", "precision", "recall", "f1"):
         cv = c["metrics"].get(m)
         floor = (pack["metrics"].get("floors") or {}).get(m)
@@ -986,9 +986,9 @@ def run_classification(pack, out):
         ok = f_ok and r_ok
         ok_all = ok_all and ok
         if floor is not None:
-            checks.append(check_row(f"{m}: floor", bv, cv, f">= {float(floor)}", f_ok))
+            vchecks.append(check_row(f"{m}: floor", bv, cv, f">= {float(floor)}", f_ok))
             if bv is not None:
-                checks.append(check_row(f"{m}: no regression", bv, cv, f">= {bv - margin:.3f} (baseline - {margin})", r_ok))
+                vchecks.append(check_row(f"{m}: no regression", bv, cv, f">= {bv - margin:.3f} (baseline - {margin})", r_ok))
         rows_out.append(f"| {m.upper() if m == 'auc' else m.capitalize()}{' (primary)' if m == pack['metrics'].get('primary') else ''} | "
                         f"{'—' if bv is None else f'{bv:.3f}'} | {'n/a' if cv is None else f'{cv:.3f}'} | "
                         f"{'—' if floor is None else ('✅' if f_ok else '❌') + f' (≥ {float(floor):.2f})'} | "
@@ -1002,10 +1002,10 @@ def run_classification(pack, out):
         wider_ok = fb is None or fc["accuracy_gap"] <= fb["accuracy_gap"] + margin
         ok = gap_ok and wider_ok
         ok_all = ok_all and ok
-        checks.append(check_row(f"accuracy gap by {feat}: limit", fb["accuracy_gap"] if fb else None,
+        vchecks.append(check_row(f"accuracy gap by {feat}: limit", fb["accuracy_gap"] if fb else None,
                                 fc["accuracy_gap"], f"<= {max_gap}", gap_ok))
         if fb:
-            checks.append(check_row(f"accuracy gap by {feat}: not wider than baseline", fb["accuracy_gap"],
+            vchecks.append(check_row(f"accuracy gap by {feat}: not wider than baseline", fb["accuracy_gap"],
                                     fc["accuracy_gap"], f"<= {fb['accuracy_gap'] + margin:.3f} (baseline + {margin})", wider_ok))
         frows.append(f"| {feat} | {'—' if fb is None else f'{fb["accuracy_gap"]:.3f}'} | {fc['accuracy_gap']:.3f} "
                      f"({', '.join(f'{k}: {v["accuracy"]:.2f}' for k, v in fc['groups'].items())}) | "
@@ -1019,7 +1019,7 @@ def run_classification(pack, out):
     else:
         limit, how = float(bud["max_latency_p95_s"]), "fixed limit"
     budget_ok = cl <= limit
-    checks.append(check_row("p95 latency (s)", bl, cl, f"<= {limit:.3f} ({how})", budget_ok))
+    vchecks.append(check_row("p95 latency (s)", bl, cl, f"<= {limit:.3f} ({how})", budget_ok))
     brows = [f"| p95 latency (s) | {'—' if bl is None else bl} | {cl} | {'✅' if budget_ok else '❌'} (≤ {limit:.3f}, {how}) |",
              f"| p50 latency (s) | {'—' if not b else b['budget']['latency_p50_s']} | {c['budget']['latency_p50_s']} | reported |"]
     verdict = ok_all and budget_ok
@@ -1036,7 +1036,7 @@ def run_classification(pack, out):
                 "selection_rate_gaps": "; ".join(f"{f}={r['fairness'][f]['selection_rate_gap']}" for f in r["fairness"]),
                 "latency_p95_s": r["budget"]["latency_p95_s"], "verdict": "pass" if verdict else "fail",
                 "dataset_sha256": digest, "rows": len(rows), "pipeline_run": os.environ.get("RUN_URL") or "local"}
-         for role, r in res.items()}, checks)
+         for role, r in res.items()}, vchecks)
     table = ("| Metric | Baseline | Candidate | Floor | No regression | Result |\n|---|---|---|---|---|---|\n"
              + "\n".join(rows_out)
              + "\n\n**Fairness** (accuracy gap between groups; the selection-rate gap is reported)\n\n"
