@@ -131,8 +131,8 @@ if ! az role definition list --name "$ROLE" --scope "/subscriptions/$S/resourceG
   cat > "$HOME/scorer-role.json" <<JSON
 {"Name": "$ROLE", "IsCustom": true,
  "Description": "Score an Azure ML online endpoint (Microsoft Entra token), nothing else.",
- "Actions": [], "NotActions": [],
- "DataActions": ["Microsoft.MachineLearningServices/workspaces/onlineEndpoints/score/action"], "NotDataActions": [],
+ "Actions": ["Microsoft.MachineLearningServices/workspaces/onlineEndpoints/score/action"], "NotActions": [],
+ "DataActions": [], "NotDataActions": [],
  "AssignableScopes": ["/subscriptions/$S/resourceGroups/$RG"]}
 JSON
   az role definition create --role-definition "$HOME/scorer-role.json" -o none
