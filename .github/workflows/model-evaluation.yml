@@ -25,6 +25,10 @@ on:
       candidate:
         description: "Candidate model: the pack gateway/model-evals/<candidate>.yaml"
         required: true
+      recheck:
+        description: "Re-check only: evaluate, keep the record and record it in Foundry; no status updates and no validation pull request"
+        type: boolean
+        default: false
   # By itself: after a deploy on main that onboarded a model with an evaluation pack (written by the intake when the
   # request names the model it replaces). Only models that deploy added: a failed candidate isn't re-run on every
   # later deploy (re-run it by hand).
@@ -118,7 +122,7 @@ jobs:
       - name: Evaluate the candidate against the model it would replace
         id: run
         run: |
-          python scripts/onboarding_status.py model "${{ matrix.candidate }}" evaluating "against $(python3 -c "import yaml;print(yaml.safe_load(open('$PACK')).get('baseline') or 'fixed thresholds')" 2>/dev/null)" "$RUN_URL" || echo "::warning::onboarding status not updated"
+          [ "${{ inputs.recheck }}" = "true" ] || python scripts/onboarding_status.py model "${{ matrix.candidate }}" evaluating "against $(python3 -c "import yaml;print(yaml.safe_load(open('$PACK')).get('baseline') or 'fixed thresholds')" 2>/dev/null)" "$RUN_URL" || echo "::warning::onboarding status not updated"
           [ -f "$PACK" ] || { echo "::error::No evaluation pack $PACK"; exit 1; }
           rc=0; python scripts/model_eval.py run "$PACK" "$RUNNER_TEMP/evaluation.json" || rc=$?
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
@@ -138,10 +142,11 @@ jobs:
           echo "::error::The evaluation failed (see the summary). The candidate stays onboarded; no validation is proposed. The result is kept as evidence."
           exit 1
       - name: Tell the request that the evaluation failed
-        if: failure()
+        if: failure() && inputs.recheck != true
         run: |
           python scripts/onboarding_status.py model "${{ matrix.candidate }}" failed "see the run summary for the scores${{ steps.record.outputs.blob && format('; evidence records/{0}', steps.record.outputs.blob) || '' }}" "$RUN_URL" || true
       - name: Propose validation (pull request for model risk)
+        if: inputs.recheck != true
         run: |
           model=${{ matrix.candidate }}
           branch="validate/$model-run${{ github.run_id }}"

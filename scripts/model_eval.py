@@ -273,18 +273,6 @@ def wait(oai, definition, run):
     sys.exit(f"evaluation run {run.id} still running after 40 minutes")
 
 
-def settle(oai, definition, run, seconds):
-    """For a Foundry recording (not a verdict): waits up to `seconds` for the run to finish, then returns it as it is.
-    A run still queued keeps going in Foundry; the pipeline doesn't hold the verdict for it."""
-    end, r = time.time() + seconds, run
-    while time.time() < end:
-        r = oai.evals.runs.retrieve(run_id=run.id, eval_id=definition.id)
-        if r.status in ("completed", "failed", "canceled"):
-            return r
-        time.sleep(15)
-    return r
-
-
 def as_dict(x):
     if x is None:
         return {}
@@ -713,6 +701,14 @@ def run_embedding(pack, out):
             f"{'✅' if floor_ok else '❌'} (≥ {floor:.0%}) | {reg} | | {'✅ pass' if floor_ok and reg_ok else '❌'} |"]
     brows, budget_ok = budget_rows(pack, b and b["budget"], c["budget"])
     verdict = dims_ok and floor_ok and reg_ok and budget_ok
+    checks = [check_row("vector size", b["dimensions"]["observed"] if b else None, c["dimensions"]["observed"],
+                        f"= {c['dimensions']['expected']}", dims_ok),
+              check_row(f"recall@{rc['k']}: floor", rb["rate"] if b else None, rc["rate"], f">= {floor}", floor_ok)]
+    if b:
+        checks.append(check_row(f"recall@{rc['k']}: no regression", rb["rate"], rc["rate"],
+                                f">= {rb['rate'] - margin:.3f} (baseline - {margin})", reg_ok))
+    checks.append(check_row("budget (latency, tokens)", b["budget"]["latency_p95_s"] if b else None,
+                            c["budget"]["latency_p95_s"], "see the budget table", budget_ok))
     foundry = record_in_foundry(
         pack, {role: [{"query": x["query"], "top": ", ".join(x["top"]), "hit": "true" if x["hit"] else "false",
                        "expected": "true"} for x in r["ranks"]] for role, r in res.items()},
@@ -724,7 +720,7 @@ def run_embedding(pack, out):
                 "vector_sizes": r["dimensions"]["observed"], "wrong_size": r["dimensions"]["wrong_size"],
                 "latency_p95_s": r["budget"]["latency_p95_s"], "tokens_avg": r["budget"]["tokens_avg"],
                 "verdict": "pass" if verdict else "fail", "dataset_sha256": pack["dataset_sha256"],
-                "pipeline_run": os.environ.get("RUN_URL") or "local"} for role, r in res.items()})
+                "pipeline_run": os.environ.get("RUN_URL") or "local"} for role, r in res.items()}, checks)
     record = {"schema": "model-evaluation-record/1", "kind": "embedding", "candidate": pack["candidate"],
               "baseline": pack["baseline"], "pack": pack["path"], "pack_version": pack["pack_version"],
               "dataset_sha": pack["dataset_sha"], "dataset_sha256": pack["dataset_sha256"],
@@ -746,7 +742,7 @@ def run_embedding(pack, out):
     summary(f"### Platform evaluation (embedding): `{pack['candidate']}` (candidate) vs `{baseline_label(pack)}` (baseline)\n\n"
             f"Pack v{pack['pack_version']} ({len(pack['dataset'])} queries, {len(pack['corpus'])} passages, dataset "
             f"`{pack['dataset_sha']}`) · margin {margin:.0%}\n\n{table}\n\n**Budget** (source: pipeline, one call per "
-            f"text)\n\n{budget}\n\n**Verdict: {'PASS' if verdict else '❌'}**"
+            f"text)\n\n{budget}\n\n" + foundry_lines(foundry) + f"**Verdict: {'PASS' if verdict else '❌'}**"
             + ("" if verdict else ": the candidate stays onboarded; no validation is proposed."))
     if not verdict:
         sys.exit(f"Platform evaluation failed: {pack['candidate']} vs {baseline_label(pack)}")
@@ -978,7 +974,7 @@ def run_classification(pack, out):
         res[role]["budget"] = single_row_latency(model, columns, rows, int(pack.get("latency_samples") or 30))
     c, b = res["candidate"], res.get("baseline")
     margin = float(pack.get("margin", 0.0))
-    rows_out, ok_all = [], True
+    rows_out, ok_all, checks = [], True, []
     for m in ("auc", "accuracy", "precision", "recall", "f1"):
         cv = c["metrics"].get(m)
         floor = (pack["metrics"].get("floors") or {}).get(m)
@@ -987,6 +983,10 @@ def run_classification(pack, out):
         r_ok = bv is None or cv is None or cv >= bv - margin or m not in (pack["metrics"].get("floors") or {})
         ok = f_ok and r_ok
         ok_all = ok_all and ok
+        if floor is not None:
+            checks.append(check_row(f"{m}: floor", bv, cv, f">= {float(floor)}", f_ok))
+            if bv is not None:
+                checks.append(check_row(f"{m}: no regression", bv, cv, f">= {bv - margin:.3f} (baseline - {margin})", r_ok))
         rows_out.append(f"| {m.upper() if m == 'auc' else m.capitalize()}{' (primary)' if m == pack['metrics'].get('primary') else ''} | "
                         f"{'—' if bv is None else f'{bv:.3f}'} | {'n/a' if cv is None else f'{cv:.3f}'} | "
                         f"{'—' if floor is None else ('✅' if f_ok else '❌') + f' (≥ {float(floor):.2f})'} | "
@@ -1000,6 +1000,11 @@ def run_classification(pack, out):
         wider_ok = fb is None or fc["accuracy_gap"] <= fb["accuracy_gap"] + margin
         ok = gap_ok and wider_ok
         ok_all = ok_all and ok
+        checks.append(check_row(f"accuracy gap by {feat}: limit", fb["accuracy_gap"] if fb else None,
+                                fc["accuracy_gap"], f"<= {max_gap}", gap_ok))
+        if fb:
+            checks.append(check_row(f"accuracy gap by {feat}: not wider than baseline", fb["accuracy_gap"],
+                                    fc["accuracy_gap"], f"<= {fb['accuracy_gap'] + margin:.3f} (baseline + {margin})", wider_ok))
         frows.append(f"| {feat} | {'—' if fb is None else f'{fb["accuracy_gap"]:.3f}'} | {fc['accuracy_gap']:.3f} "
                      f"({', '.join(f'{k}: {v["accuracy"]:.2f}' for k, v in fc['groups'].items())}) | "
                      f"{'✅' if gap_ok else '❌'} (≤ {max_gap:.2f}) | "
@@ -1012,6 +1017,7 @@ def run_classification(pack, out):
     else:
         limit, how = float(bud["max_latency_p95_s"]), "fixed limit"
     budget_ok = cl <= limit
+    checks.append(check_row("p95 latency (s)", bl, cl, f"<= {limit:.3f} ({how})", budget_ok))
     brows = [f"| p95 latency (s) | {'—' if bl is None else bl} | {cl} | {'✅' if budget_ok else '❌'} (≤ {limit:.3f}, {how}) |",
              f"| p50 latency (s) | {'—' if not b else b['budget']['latency_p50_s']} | {c['budget']['latency_p50_s']} | reported |"]
     verdict = ok_all and budget_ok
@@ -1028,7 +1034,7 @@ def run_classification(pack, out):
                 "selection_rate_gaps": "; ".join(f"{f}={r['fairness'][f]['selection_rate_gap']}" for f in r["fairness"]),
                 "latency_p95_s": r["budget"]["latency_p95_s"], "verdict": "pass" if verdict else "fail",
                 "dataset_sha256": digest, "rows": len(rows), "pipeline_run": os.environ.get("RUN_URL") or "local"}
-         for role, r in res.items()})
+         for role, r in res.items()}, checks)
     table = ("| Metric | Baseline | Candidate | Floor | No regression | Result |\n|---|---|---|---|---|---|\n"
              + "\n".join(rows_out)
              + "\n\n**Fairness** (accuracy gap between groups; the selection-rate gap is reported)\n\n"
@@ -1054,7 +1060,7 @@ def run_classification(pack, out):
             f"Hold-out `{d['uri']}` version {d['version']}: {len(rows)} rows scored, SHA-256 `{digest[:12]}` (approved) · "
             f"served versions checked: " + ", ".join(f"{r} {v['served']}" for r, v in checks.items())
             + f" · margin {margin:.0%}\n\n{table}\n\n**Latency** (single-row calls)\n\n{budget}\n\n"
-            + ("**In Foundry:** " + " · ".join(f"[{r} run]({u})" for r, u in foundry["reports"].items() if u) + "\n\n" if foundry.get("reports") else "")
+            + foundry_lines(foundry)
             + f"**Verdict: {'PASS' if verdict else 'FAIL'}**" + ("" if verdict else ": the candidate stays onboarded; no validation is proposed."))
     if not verdict:
         sys.exit(f"Platform evaluation failed: {pack['candidate']} vs {baseline_label(pack)}")
@@ -1062,37 +1068,104 @@ def run_classification(pack, out):
 
 # ---- Foundry: every evaluation in one place ------------------------------------------------------------------------
 
-def record_in_foundry(pack, items, schema, grader, metadata_by_role):
-    """Records a pipeline-scored evaluation (embedding, classic ML) as a Foundry evaluation in the platform-eval project
-    of the candidate's hosting account, next to the chat models' evaluations: one run per model (baseline, candidate)
-    over its rows (outputs precomputed by the pipeline, data source jsonl), with a string-check grader per row and the
-    aggregate results in the run's metadata. Foundry can't call an Azure ML or Databricks endpoint, nor compute
-    whole-dataset metrics (AUC, fairness gaps): those stay computed by the pipeline. Returns {role: report url}; a
-    failure here is reported and doesn't change the verdict (the evidence record is the source of truth)."""
+CHECKS_SCHEMA = {"type": "object", "required": ["check", "result", "expected"],
+                 "properties": {k: {"type": "string"} for k in ("check", "baseline", "candidate", "limit", "result",
+                                                                "expected")}}
+CHECKS_GRADER = {"type": "string_check", "name": "check passed", "input": "{{item.result}}",
+                 "reference": "{{item.expected}}", "operation": "eq"}
+
+
+def check_row(check, baseline, candidate, limit, ok):
+    """One row of the Foundry "verdict checks" run: a check of the verdict as the pipeline worked it out."""
+    return {"check": check, "baseline": "—" if baseline is None else str(baseline), "candidate": str(candidate),
+            "limit": str(limit), "result": "pass" if ok else "fail", "expected": "pass"}
+
+
+def record_in_foundry(pack, items, schema, grader, metadata_by_role, checks=None):
+    """Records a pipeline-scored evaluation (embedding, classic ML) in Foundry, in the platform-eval project of the
+    candidate's hosting account, next to the chat models' evaluations:
+      - one evaluation with a run per model (baseline, candidate) over its scored rows, graded per row by a string
+        check: Foundry's own count cross-checks the pipeline's (e.g. correct rows = accuracy);
+      - one evaluation "verdict checks" with a single run, a row per check of the verdict (floors, no regression,
+        fairness limits, latency), so a reviewer reads the verdict in Foundry at a glance.
+    Foundry can't call an Azure ML or Databricks endpoint, nor compute whole-dataset metrics (AUC, fairness gaps): the
+    pipeline computes them. Foundry runs these slowly and sometimes fails one with no error: the IDs are kept as soon as
+    a run is created, a failed run is created again once, and nothing waits more than a few minutes. A failure here is
+    reported and doesn't change the verdict (the evidence record is the source of truth)."""
     try:
         from azure.ai.projects import AIProjectClient
         from azure.identity import AzureCliCredential
         endpoint = f"https://{account_of(pack['candidate'])}.services.ai.azure.com/api/projects/platform-eval"
         oai = AIProjectClient(endpoint=endpoint, credential=AzureCliCredential(process_timeout=60)).get_openai_client()
-        definition = oai.evals.create(
-            name=f"{pack['kind']}: {pack['candidate']} vs {baseline_label(pack)} (pack v{pack['pack_version']})",
-            metadata={"pipeline": "ai-gateway model evaluation", "kind": pack["kind"], "candidate": pack["candidate"],
-                      "baseline": str(pack.get("baseline") or "none"), "pack": pack["path"][:512],
-                      "dataset_sha256": pack["dataset_sha256"]},
-            data_source_config={"type": "custom", "item_schema": schema}, testing_criteria=[grader])
-        urls = {}
+        title = f"{pack['kind']}: {pack['candidate']} vs {baseline_label(pack)} (pack v{pack['pack_version']})"
+        meta = {"pipeline": "ai-gateway model evaluation", "kind": pack["kind"], "candidate": pack["candidate"],
+                "baseline": str(pack.get("baseline") or "none"), "pack": pack["path"][:512],
+                "dataset_sha256": pack["dataset_sha256"], "pipeline_run": os.environ.get("RUN_URL") or "local"}
+        jobs = {}   # name -> {eval, run, rows, metadata}
+        rows_eval = oai.evals.create(name=title, metadata=meta,
+                                     data_source_config={"type": "custom", "item_schema": schema},
+                                     testing_criteria=[grader])
         for role, rows in items.items():
-            md = {k: str(v)[:512] for k, v in list(metadata_by_role[role].items())[:16]}
-            run = oai.evals.runs.create(eval_id=definition.id, name=f"{role} {pack[role]}", metadata=md,
+            jobs[role] = {"eval": rows_eval.id, "rows": rows, "name": f"{role} {pack[role]}",
+                          "metadata": {k: str(v)[:512] for k, v in list(metadata_by_role[role].items())[:16]}}
+        if checks:
+            checks_eval = oai.evals.create(name=f"verdict checks: {title}", metadata=meta,
+                                           data_source_config={"type": "custom", "item_schema": CHECKS_SCHEMA},
+                                           testing_criteria=[CHECKS_GRADER])
+            jobs["checks"] = {"eval": checks_eval.id, "rows": checks, "name": "verdict checks",
+                              "metadata": {"verdict": metadata_by_role["candidate"].get("verdict", ""),
+                                           "pipeline_run": os.environ.get("RUN_URL") or "local"}}
+
+        def start(job):
+            run = oai.evals.runs.create(eval_id=job["eval"], name=job["name"], metadata=job["metadata"],
                                         data_source={"type": "jsonl", "source": {"type": "file_content",
-                                                     "content": [{"item": r} for r in rows]}})
-            r = settle(oai, definition, run, 180)
-            urls[role] = getattr(r, "report_url", None) or getattr(run, "report_url", None)
-            print(f"Foundry: {role} {pack[role]} recorded ({r.status}) {urls[role] or ''}")
-        return {"project": endpoint, "eval_id": definition.id, "reports": urls}
+                                                     "content": [{"item": r} for r in job["rows"]]}})
+            job.update(run=run.id, status=run.status, url=getattr(run, "report_url", None))
+
+        def poll(seconds):
+            end = time.time() + seconds
+            while time.time() < end and any(j["status"] not in ("completed", "failed", "canceled") for j in jobs.values()):
+                time.sleep(15)
+                for j in jobs.values():
+                    if j["status"] not in ("completed", "failed", "canceled"):
+                        r = oai.evals.runs.retrieve(run_id=j["run"], eval_id=j["eval"])
+                        j.update(status=r.status, url=getattr(r, "report_url", None) or j["url"],
+                                 counts=as_dict(getattr(r, "result_counts", None)))
+
+        for j in jobs.values():
+            start(j)
+        poll(150)
+        for name, j in jobs.items():
+            if j["status"] in ("failed", "canceled"):   # Foundry sometimes fails one with no error: once more
+                print(f"Foundry: {name} run {j['run']} {j['status']} ({as_dict(getattr(oai.evals.runs.retrieve(run_id=j['run'], eval_id=j['eval']), 'error', None)) or 'no error given'}); creating it again")
+                j["failed_runs"] = j.get("failed_runs", []) + [j["run"]]
+                start(j)
+        if any(j.get("failed_runs") for j in jobs.values()):
+            poll(120)
+        out = {"project": endpoint, "runs": {}}
+        for name, j in jobs.items():
+            out["runs"][name] = {"eval_id": j["eval"], "run_id": j["run"], "status": j["status"], "url": j["url"],
+                                 "counts": j.get("counts"), "failed_runs": j.get("failed_runs", [])}
+            print(f"Foundry: {j['name']}: {j['status']} (evaluation {j['eval']}, run {j['run']}) {j['url'] or ''}")
+        out["reports"] = {n: r["url"] for n, r in out["runs"].items()}
+        return out
     except Exception as e:   # recording is an addition: the verdict and the evidence record stand without it
         print(f"::warning::Not recorded in Foundry: {type(e).__name__}: {str(e)[:300]}")
-        return {"reports": {}, "error": f"{type(e).__name__}: {str(e)[:300]}"}
+        return {"reports": {}, "runs": {}, "error": f"{type(e).__name__}: {str(e)[:300]}"}
+
+
+def foundry_lines(foundry):
+    """The "In Foundry" part of the summary and the evidence pull request: every run, linked when Foundry gives a link,
+    else named by its IDs (still running in Foundry, or failed there)."""
+    runs = foundry.get("runs") or {}
+    if not runs:
+        return f"**In Foundry:** not recorded ({foundry['error']})\n\n" if foundry.get("error") else ""
+    parts = []
+    for name, r in runs.items():
+        label = f"[{name}]({r['url']})" if r.get("url") else f"{name} (`{r['eval_id']}` / `{r['run_id']}`)"
+        parts.append(f"{label}: {r['status']}" + (" after one retry" if r.get("failed_runs") else ""))
+    return (f"**In Foundry** (project `platform-eval` of `{foundry['project'].split('//')[1].split('.')[0]}`): "
+            + " · ".join(parts) + "\n\n")
 
 
 def change_log(pack):
@@ -1172,7 +1245,8 @@ def propose(path, record_file, blob):
     with open(gfile, "w", encoding="utf-8") as fh:
         fh.write(header + yaml.safe_dump(gov, sort_keys=False))
     gov_doc = governance(pack["candidate"])
-    reports = " · ".join(f"[{r} report in Foundry]({u})" for r, u in (rec["foundry"].get("reports") or {}).items() if u)
+    reports = (foundry_lines(rec["foundry"]).strip() if rec["foundry"].get("runs") else
+               " · ".join(f"[{r} report in Foundry]({u})" for r, u in (rec["foundry"].get("reports") or {}).items() if u))
     if base:
         intro = (f"The platform evaluation of **{pack['candidate']}** passed against **{base}**, the model it would "
                  f"replace.\nApproving this pull request validates **{pack['candidate']}** for use: its lifecycle moves "
