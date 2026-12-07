@@ -28,7 +28,7 @@ locals {
       governance        = try(yamldecode(file("${local.accounts_dir}/${dirname(f)}/governance.yaml")), null)
       governance_inline = try(yamldecode(file("${local.accounts_dir}/${f}")).governance, null) != null
       # APIM resource names allow no dots: gpt-5.4-mini -> gpt-5-4-mini
-      key        = replace(basename(dirname(f)), ".", "-")
+      key = replace(basename(dirname(f)), ".", "-")
       # A connected model (model.yaml connected: an external OpenAI-compatible endpoint) has no deployment in the
       # hosting account: its backend is named after the model.
       backend_id = replace(
@@ -75,8 +75,8 @@ locals {
         auth           = m.connected.auth.type
         check_answers  = try(m.connected.check_answers, true)
       }, null)
-      backend_id   = m.backend_id
-      kill_switch  = "ks-model-${m.key}"
+      backend_id  = m.backend_id
+      kill_switch = "ks-model-${m.key}"
       # Model card summary for the Developer Portal: the first paragraph of docs.md after its title.
       summary = substr(trimspace(try(split("\n\n", trimspace(replace(file("${local.accounts_dir}/${m.account}/models/${name}/${m.docs_file}"), "/^#[^\n]*\n/", "")))[0], "")), 0, 400)
     }
