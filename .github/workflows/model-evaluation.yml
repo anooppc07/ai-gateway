@@ -104,6 +104,7 @@ jobs:
       RECORDS_STORAGE_ACCOUNT: ${{ vars.RECORDS_STORAGE_ACCOUNT }}
       RECORDS_CONTAINER: ${{ vars.RECORDS_CONTAINER }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      PYTHONUNBUFFERED: "1"   # stream the evaluation's progress to the log as it runs
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
