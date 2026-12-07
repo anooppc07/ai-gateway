@@ -1,0 +1,37 @@
+# Governance record of income-clf-v1, from intake request #61. Owned by model risk (CODEOWNERS): changed
+# only by a reviewed pull request. The requester can't approve it (check separation-of-duties).
+tier: 3
+tier_record: AICOE-123
+aiia: AIIA-9
+affects_people: false
+sponsor: Platform team
+intake_issue: 61
+requested_by: anooppc07
+lifecycle:
+  state: onboarded
+source: project-trained
+connected:
+  provider: azureml
+  endpoint: https://income-clf-v1-8xz29.eastus2.inference.ml.azure.com/score
+  data_location: 'eastus2: the team''s Azure ML workspace mlw-sbx-team-8xz29 (managed
+    network, no data retained by the endpoint)'
+  agreement: 'Internal model team: no third party'
+  provider_retirement: null
+training:
+  trained_by: anooppc07
+  base_model: null
+  hosting: azureml
+  lineage: Azure ML workspace mlw-sbx-team-8xz29, model income-classifier version
+    1 (MLflow, trained by gateway/test-setup/classic-ml/train.py on UCI Adult)
+  evaluation_record: null
+  model_card: https://github.com/anooppc07/ai-gateway/blob/feature/llmops-integration/gateway/test-setup/classic-ml/train.py
+  dataset:
+    uri: https://stholdout8xz29.blob.core.windows.net/holdout/adult/v1/test.csv
+    version: v1
+    sha256: 593f1cb8515d18bce6b270915c79a0f3529b2153be14b745fbf35b373b1520d3
+  target:
+    column: income
+    positive: '>50K'
+  sensitive_features:
+  - sex
+  - race
