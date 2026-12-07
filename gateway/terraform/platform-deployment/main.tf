@@ -176,7 +176,7 @@ resource "azurerm_api_management_named_value" "connected_key" {
 
   value_from_key_vault {
     secret_id          = each.value.connected.auth.secret
-    identity_client_id = var.apim_identity_client_id == "systemAssigned" ? null : var.apim_identity_client_id
+    identity_client_id = var.apim_identity_client_id == "" ? null : var.apim_identity_client_id
   }
 }
 
