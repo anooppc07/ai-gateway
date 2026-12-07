@@ -40,10 +40,15 @@ import os
 import re
 import sys
 import time
+import warnings
 
 import yaml
 
 import lifecycle_config
+
+# The openai SDK warns that OpenAI's own Evals API shuts down (Nov 30, 2026). The pipeline calls Foundry's evals
+# endpoint (/openai/v1/evals on the Foundry project, GA per Microsoft Learn) through the same client, not OpenAI's.
+warnings.filterwarnings("ignore", message="The Evals API is deprecated")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ACCOUNTS = os.path.join(ROOT, "gateway", "foundry-accounts")
@@ -266,6 +271,18 @@ def wait(oai, definition, run):
             return r
         time.sleep(15)
     sys.exit(f"evaluation run {run.id} still running after 40 minutes")
+
+
+def settle(oai, definition, run, seconds):
+    """For a Foundry recording (not a verdict): waits up to `seconds` for the run to finish, then returns it as it is.
+    A run still queued keeps going in Foundry; the pipeline doesn't hold the verdict for it."""
+    end, r = time.time() + seconds, run
+    while time.time() < end:
+        r = oai.evals.runs.retrieve(run_id=run.id, eval_id=definition.id)
+        if r.status in ("completed", "failed", "canceled"):
+            return r
+        time.sleep(15)
+    return r
 
 
 def as_dict(x):
@@ -1069,8 +1086,8 @@ def record_in_foundry(pack, items, schema, grader, metadata_by_role):
             run = oai.evals.runs.create(eval_id=definition.id, name=f"{role} {pack[role]}", metadata=md,
                                         data_source={"type": "jsonl", "source": {"type": "file_content",
                                                      "content": [{"item": r} for r in rows]}})
-            r = wait(oai, definition, run)
-            urls[role] = getattr(r, "report_url", None)
+            r = settle(oai, definition, run, 180)
+            urls[role] = getattr(r, "report_url", None) or getattr(run, "report_url", None)
             print(f"Foundry: {role} {pack[role]} recorded ({r.status}) {urls[role] or ''}")
         return {"project": endpoint, "eval_id": definition.id, "reports": urls}
     except Exception as e:   # recording is an addition: the verdict and the evidence record stand without it
