@@ -796,25 +796,55 @@ def as_value(v):
         return v
 
 
+RETRY_STATUS = {408, 424, 429, 500, 502, 503, 504}   # transient: the endpoint's front end reset or was busy
+
+
+def post_score(url, body, token, what):
+    """One scoring call with retries: a transient failure (connection reset at the endpoint's front end, throttling,
+    a timeout) is retried with back-off; anything else, or a failure that persists, is returned for the caller."""
+    import requests
+    resp = None
+    for attempt in range(4):
+        try:
+            resp = requests.post(url, json=body, headers={"Authorization": f"Bearer {token}"}, timeout=120)
+            if resp.status_code not in RETRY_STATUS:
+                return resp
+            why = f"HTTP {resp.status_code}: {resp.text[:120]}"
+        except requests.RequestException as e:
+            why = f"{type(e).__name__}: {str(e)[:120]}"
+        if attempt < 3:
+            print(f"   {what}: {why}; retrying in {2 ** (attempt + 1)} s")
+            time.sleep(2 ** (attempt + 1))
+    return resp
+
+
 def score(model, columns, rows, batch):
     """Scores rows on the model's endpoint (MLflow input format), with a Microsoft Entra token for Azure ML. Returns
-    the positive-class probability per row (or None where the model returns labels only)."""
-    import requests
+    the positive-class probability per row (or None where the model returns labels only). A batch that still fails
+    after retries is split in half once, then the evaluation stops with the endpoint's answer."""
     conn = model_yaml(model)["connected"]
     url = conn["endpoint"]
     token = azure_token("https://ml.azure.com")
-    out = []
-    for i in range(0, len(rows), batch):
-        chunk = rows[i:i + batch]
+
+    def call(chunk, split_ok=True):
         body = {"input_data": {"columns": columns, "index": list(range(len(chunk))),
                                "data": [[as_value(r[c]) for c in columns] for r in chunk]}}
-        resp = requests.post(url, json=body, headers={"Authorization": f"Bearer {token}"}, timeout=120)
-        if resp.status_code != 200:
-            sys.exit(f"{model}: scoring returned HTTP {resp.status_code}: {resp.text[:300]}")
-        preds = resp.json()
-        if isinstance(preds, dict):
-            preds = preds.get("predictions", preds.get("output", []))
-        out.extend(preds)
+        resp = post_score(url, body, token, f"{model} ({len(chunk)} rows)")
+        if resp is not None and resp.status_code == 200:
+            preds = resp.json()
+            if isinstance(preds, dict):
+                preds = preds.get("predictions", preds.get("output", []))
+            return preds
+        if split_ok and len(chunk) > 1:
+            half = len(chunk) // 2
+            print(f"   {model}: splitting a batch of {len(chunk)} rows")
+            return call(chunk[:half], False) + call(chunk[half:], False)
+        code = resp.status_code if resp is not None else "no response"
+        sys.exit(f"{model}: scoring returned {code}: {(resp.text if resp is not None else '')[:300]}")
+
+    out = []
+    for i in range(0, len(rows), batch):
+        out.extend(call(rows[i:i + batch]))
     return out
 
 
@@ -827,9 +857,13 @@ def single_row_latency(model, columns, rows, samples):
         body = {"input_data": {"columns": columns, "index": [0], "data": [[as_value(r[c]) for c in columns]]}}
         t0 = time.perf_counter()
         resp = requests.post(conn["endpoint"], json=body, headers={"Authorization": f"Bearer {token}"}, timeout=60)
+        if resp.status_code in RETRY_STATUS:   # a transient reset isn't latency: retry it, untimed
+            resp = post_score(conn["endpoint"], body, token, f"{model} (latency sample)")
+            if resp is not None and resp.status_code == 200:
+                continue
         lat.append(time.perf_counter() - t0)
-        if resp.status_code != 200:
-            sys.exit(f"{model}: scoring returned HTTP {resp.status_code}")
+        if resp is None or resp.status_code != 200:
+            sys.exit(f"{model}: scoring returned HTTP {resp.status_code if resp is not None else 'no response'}")
     return {"source": "pipeline, single-row calls to the endpoint", "latency_p50_s": round(pct(lat, 0.5), 3),
             "latency_p95_s": round(pct(lat, 0.95), 3), "latency_samples": len(lat), "tokens_avg": None,
             "measured_tokens": False, "cost_avg_usd": None}
