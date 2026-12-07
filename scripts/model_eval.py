@@ -437,8 +437,10 @@ def run(path, out):
 
     pack = load_pack(path)
     state = ((governance(pack["candidate"]).get("lifecycle") or {}).get("state"))
-    if state not in EVALUABLE:
-        sys.exit(f"{pack['candidate']} is '{state}': only an onboarded model is evaluated for validation.")
+    recheck = os.environ.get("EVAL_RECHECK") == "true"   # re-check of an approved model: no validation follows
+    if state not in EVALUABLE and not (recheck and state in ("validated", "retiring")):
+        sys.exit(f"{pack['candidate']} is '{state}': only an onboarded model is evaluated for validation"
+                 + (" (a re-check takes a validated or retiring model)." if recheck else "."))
     if pack["kind"] == "embedding":
         return run_embedding(pack, out)
     if pack["kind"] == "classification":
