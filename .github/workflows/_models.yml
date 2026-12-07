@@ -44,6 +44,7 @@ jobs:
       TF_VAR_apim_resource_group: ${{ vars.APIM_RESOURCE_GROUP }}
       TF_VAR_apim_name: ${{ vars.APIM_NAME }}
       TF_VAR_models_product: ${{ vars.MODELS_PRODUCT }}
+      TF_VAR_apim_identity_client_id: ${{ vars.APIM_IDENTITY_CLIENT_ID }}   # empty: APIM's system-assigned identity
       ARM_USE_OIDC: "true"
       ARM_USE_AZUREAD: "true"
       ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}

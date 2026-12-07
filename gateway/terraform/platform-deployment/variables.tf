@@ -32,3 +32,14 @@ variable "portal_anonymous" {
   type        = bool
   default     = false
 }
+
+variable "apim_identity_client_id" {
+  description = "Which managed identity APIM uses to read a connected model's key from Key Vault: empty = its system-assigned identity (default); a client ID = that user-assigned identity, attached to APIM. GitHub variable APIM_IDENTITY_CLIENT_ID."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.apim_identity_client_id == "" || can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.apim_identity_client_id))
+    error_message = "apim_identity_client_id: empty (system-assigned identity) or the client ID (a GUID) of a user-assigned identity attached to APIM."
+  }
+}
