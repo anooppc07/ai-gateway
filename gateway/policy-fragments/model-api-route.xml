@@ -11,7 +11,7 @@
          model-deployment deployment name in the hosting account
          model-api        the model's gateway API: "openai" (chat, the default), "embeddings" or "score" (classic ML)
          model-cpm        score models: the project's calls per minute for this model (int)
-         model-cpd        score models: the project's calls per day for this model (long) -->
+         (score models' calls per day: quota-by-key in the project's policy, which takes a fixed number only) -->
 
   <!-- The operation the caller asked for, from the URL: .../embeddings, .../score (classic ML) or .../chat/completions. -->
   <set-variable name="model-operation" value="@{
@@ -87,13 +87,12 @@
   </choose>
 
   <choose>
-    <!-- A classic ML model (score): no tokens. The project's calls per minute and per day for this model. -->
+    <!-- A classic ML model (score): no tokens. The project's calls per minute for this model. -->
     <when condition="@(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;model-api&quot;, &quot;&quot;) == &quot;score&quot;)">
       <rate-limit-by-key calls="@(context.Variables.GetValueOrDefault&lt;int&gt;(&quot;model-cpm&quot;, 0))" renewal-period="60"
           counter-key="@(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;project&quot;, &quot;&quot;) + &quot;|&quot; + context.Variables.GetValueOrDefault&lt;string&gt;(&quot;model&quot;, &quot;&quot;))"
           remaining-calls-header-name="x-ratelimit-remaining-calls" />
-      <quota-by-key calls="@(context.Variables.GetValueOrDefault&lt;int&gt;(&quot;model-cpd&quot;, 0))" renewal-period="86400"
-          counter-key="@(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;project&quot;, &quot;&quot;) + &quot;|&quot; + context.Variables.GetValueOrDefault&lt;string&gt;(&quot;model&quot;, &quot;&quot;))" />
+      <!-- The daily call quota is in the project's policy (quota-by-key takes a fixed number only). -->
     </when>
     <otherwise>
       <!-- The project's token limit and daily quota for this model. -->
