@@ -11,48 +11,83 @@
        Reads the context variables set by the tool's policy (agent-deployment tool-deploy/terraform/policies/tool-api.xml.tftpl):
          project, tool   the owning project and the tool
        Sets: caller-oid (the calling agent's identity), used by tool-route for its rate counter. -->
-  <validate-jwt header-name="Authorization" failed-validation-httpcode="401" require-scheme="Bearer"
-      failed-validation-error-message="Only an agent identity holding this tool's role on the AI gateway's agent app may call it (Foundry connection authType AgenticIdentityToken, audience api://{{agents-app-id}})."
-      output-token-variable-name="caller-jwt">
-    <openid-config url="https://login.microsoftonline.com/{{gateway-tenant-id}}/v2.0/.well-known/openid-configuration" />
-    <audiences>
-      <audience>{{agents-app-id}}</audience>
-      <audience>api://{{agents-app-id}}</audience>
-    </audiences>
-    <issuers>
-      <issuer>https://login.microsoftonline.com/{{gateway-tenant-id}}/v2.0</issuer>
-      <issuer>https://sts.windows.net/{{gateway-tenant-id}}/</issuer>
-    </issuers>
-  </validate-jwt>
-  <set-variable name="caller-oid" value="@(((Jwt)context.Variables[&quot;caller-jwt&quot;]).Claims.GetValueOrDefault(&quot;oid&quot;, &quot;&quot;).ToLowerInvariant())" />
   <choose>
-    <when condition="@{
-      var jwt = (Jwt)context.Variables[&quot;caller-jwt&quot;];
-      var roles = jwt.Claims.ContainsKey(&quot;roles&quot;) ? jwt.Claims[&quot;roles&quot;] : new string[0];
-      var project = context.Variables.GetValueOrDefault&lt;string&gt;(&quot;project&quot;, &quot;&quot;);
-      var tool = context.Variables.GetValueOrDefault&lt;string&gt;(&quot;tool&quot;, &quot;&quot;);
-      var allowed = new[] { &quot;tool.&quot; + project + &quot;.&quot; + tool, &quot;tool.&quot; + project + &quot;.all&quot; };
-      return project == &quot;&quot; || tool == &quot;&quot; || ((string)context.Variables[&quot;caller-oid&quot;]).Length == 0 || !roles.Any(r => allowed.Contains(r, StringComparer.OrdinalIgnoreCase));
-    }">
-      <return-response>
-        <set-status code="403" reason="Forbidden" />
-        <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
-        <set-body>@{
-          var project = context.Variables.GetValueOrDefault&lt;string&gt;("project", "");
-          var tool = context.Variables.GetValueOrDefault&lt;string&gt;("tool", "");
-          return new JObject(
-            new JProperty("error", new JObject(
-              new JProperty("code", "CALLER_NOT_ALLOWED"),
-              new JProperty("message", "This agent's identity holds no role for this tool. Ask its owner for role tool." + project + "." + tool + " on the AI gateway's agent app."),
-              new JProperty("correlationId", context.RequestId.ToString())))).ToString();
-        }</set-body>
-      </return-response>
+    <when condition="@(&quot;{{agents-app-id}}&quot; == &quot;not-configured&quot;)">
+      <!-- No agent app in this environment yet: the calling PROJECT's managed identity, as before the agent app (a token
+           for https://cognitiveservices.azure.com whose xms_mirid is a project the tool is shared with; the tool's policy
+           lists them in tool-callers). caller-oid carries the project's identity for tool-route's rate counter. -->
+      <validate-azure-ad-token tenant-id="{{gateway-tenant-id}}" header-name="Authorization"
+          failed-validation-httpcode="401" failed-validation-error-message="Only the identity of a project this tool is shared with may call it."
+          output-token-variable-name="caller-token">
+        <audiences>
+          <audience>https://cognitiveservices.azure.com</audience>
+        </audiences>
+      </validate-azure-ad-token>
+      <set-variable name="caller-mirid" value="@(((Jwt)context.Variables[&quot;caller-token&quot;]).Claims.GetValueOrDefault(&quot;xms_mirid&quot;, &quot;&quot;).ToLowerInvariant())" />
+      <set-variable name="caller-oid" value="@(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;caller-mirid&quot;, &quot;&quot;))" />
+      <choose>
+        <when condition="@{
+          var caller = context.Variables.GetValueOrDefault&lt;string&gt;(&quot;caller-mirid&quot;, &quot;&quot;);
+          var allowed = context.Variables.GetValueOrDefault&lt;string&gt;(&quot;tool-callers&quot;, &quot;&quot;).ToLowerInvariant().Split('|');
+          return caller.Length == 0 || !allowed.Contains(caller);
+        }">
+          <return-response>
+            <set-status code="401" reason="Unauthorized" />
+            <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
+            <set-body>{"error":{"code":"CALLER_NOT_ALLOWED","message":"Only the identity of a project this tool is shared with may call it."}}</set-body>
+          </return-response>
+        </when>
+      </choose>
+      <set-header name="x-correlation-id" exists-action="skip">
+        <value>@(context.RequestId.ToString())</value>
+      </set-header>
+      <set-header name="Authorization" exists-action="delete" />
     </when>
+    <otherwise>
+      <validate-jwt header-name="Authorization" failed-validation-httpcode="401" require-scheme="Bearer"
+          failed-validation-error-message="Only an agent identity holding this tool's role on the AI gateway's agent app may call it (Foundry connection authType AgenticIdentityToken, audience api://{{agents-app-id}})."
+          output-token-variable-name="caller-jwt">
+        <openid-config url="https://login.microsoftonline.com/{{gateway-tenant-id}}/v2.0/.well-known/openid-configuration" />
+        <audiences>
+          <audience>{{agents-app-id}}</audience>
+          <audience>api://{{agents-app-id}}</audience>
+        </audiences>
+        <issuers>
+          <issuer>https://login.microsoftonline.com/{{gateway-tenant-id}}/v2.0</issuer>
+          <issuer>https://sts.windows.net/{{gateway-tenant-id}}/</issuer>
+        </issuers>
+      </validate-jwt>
+      <set-variable name="caller-oid" value="@(((Jwt)context.Variables[&quot;caller-jwt&quot;]).Claims.GetValueOrDefault(&quot;oid&quot;, &quot;&quot;).ToLowerInvariant())" />
+      <choose>
+        <when condition="@{
+          var jwt = (Jwt)context.Variables[&quot;caller-jwt&quot;];
+          var roles = jwt.Claims.ContainsKey(&quot;roles&quot;) ? jwt.Claims[&quot;roles&quot;] : new string[0];
+          var project = context.Variables.GetValueOrDefault&lt;string&gt;(&quot;project&quot;, &quot;&quot;);
+          var tool = context.Variables.GetValueOrDefault&lt;string&gt;(&quot;tool&quot;, &quot;&quot;);
+          var allowed = new[] { &quot;tool.&quot; + project + &quot;.&quot; + tool, &quot;tool.&quot; + project + &quot;.all&quot; };
+          return project == &quot;&quot; || tool == &quot;&quot; || ((string)context.Variables[&quot;caller-oid&quot;]).Length == 0 || !roles.Any(r => allowed.Contains(r, StringComparer.OrdinalIgnoreCase));
+        }">
+          <return-response>
+            <set-status code="403" reason="Forbidden" />
+            <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
+            <set-body>@{
+              var project = context.Variables.GetValueOrDefault&lt;string&gt;("project", "");
+              var tool = context.Variables.GetValueOrDefault&lt;string&gt;("tool", "");
+              return new JObject(
+                new JProperty("error", new JObject(
+                  new JProperty("code", "CALLER_NOT_ALLOWED"),
+                  new JProperty("message", "This agent's identity holds no role for this tool. Ask its owner for role tool." + project + "." + tool + " on the AI gateway's agent app."),
+                  new JProperty("correlationId", context.RequestId.ToString())))).ToString();
+            }</set-body>
+          </return-response>
+        </when>
+      </choose>
+      <set-header name="x-correlation-id" exists-action="skip">
+        <value>@(context.RequestId.ToString())</value>
+      </set-header>
+      <!-- The agent's token is for the gateway only: it never reaches the tool. Backend authentication, when the tool
+           needs it, is APIM's own managed identity (the tool's policy), granted by the team that owns the tool. -->
+      <set-header name="Authorization" exists-action="delete" />
+    </otherwise>
   </choose>
-  <set-header name="x-correlation-id" exists-action="skip">
-    <value>@(context.RequestId.ToString())</value>
-  </set-header>
-  <!-- The agent's token is for the gateway only: it never reaches the tool. Backend authentication, when the tool
-       needs it, is APIM's own managed identity (the tool's policy), granted by the team that owns the tool. -->
-  <set-header name="Authorization" exists-action="delete" />
 </fragment>

@@ -13,13 +13,15 @@ resource "azurerm_api_management_named_value" "tenant_id" {
 }
 
 # The gateway's agent app (Entra), for the token and role check in the agent-caller fragment: its client ID is the
-# audience of callers' tokens. Created once per environment by scripts/setup_agents_app.py (a tenant admin).
+# audience of callers' tokens. Created once per environment by scripts/setup_agents_app.py (a tenant admin). Until it
+# exists the value is "not-configured": agent-caller then takes Foundry tokens only (no token is ever issued for that
+# audience), tool-caller takes the calling project's identity, and onboarding connects tools with it.
 resource "azurerm_api_management_named_value" "agents_app_id" {
   name                = "agents-app-id"
   display_name        = "agents-app-id"
   api_management_name = data.azurerm_api_management.this.name
   resource_group_name = data.azurerm_api_management.this.resource_group_name
-  value               = var.agents_app_id
+  value               = var.agents_app_id != "" ? var.agents_app_id : "not-configured"
   secret              = false
   tags                = ["policy-fragments"]
 }

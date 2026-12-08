@@ -118,8 +118,8 @@ run "deploys_shared_policy_fragments" {
   }
 
   assert {
-    condition     = strcontains(azurerm_api_management_policy_fragment.shared["tool-caller"].value, "<audience>{{agents-app-id}}</audience>") && strcontains(azurerm_api_management_policy_fragment.shared["tool-caller"].value, "&quot;tool.&quot; + project + &quot;.&quot; + tool") && !strcontains(azurerm_api_management_policy_fragment.shared["tool-caller"].value, "tool-callers") && strcontains(azurerm_api_management_policy_fragment.shared["tool-caller"].value, "<set-header name=\"Authorization\" exists-action=\"delete\" />")
-    error_message = "tool-caller should accept only an agent identity holding the tool role (token for the agent app) and never pass its token to the tool."
+    condition     = strcontains(azurerm_api_management_policy_fragment.shared["tool-caller"].value, "<audience>{{agents-app-id}}</audience>") && strcontains(azurerm_api_management_policy_fragment.shared["tool-caller"].value, "&quot;tool.&quot; + project + &quot;.&quot; + tool") && strcontains(azurerm_api_management_policy_fragment.shared["tool-caller"].value, "@(&quot;{{agents-app-id}}&quot; == &quot;not-configured&quot;)") && strcontains(azurerm_api_management_policy_fragment.shared["tool-caller"].value, "<set-header name=\"Authorization\" exists-action=\"delete\" />")
+    error_message = "tool-caller should accept an agent identity holding the tool role (token for the agent app), the calling project's identity only while no agent app is configured, and never pass its token to the tool."
   }
 
   assert {
@@ -219,4 +219,27 @@ run "apim_identity_must_be_a_client_id" {
   }
 
   expect_failures = [var.apim_identity_client_id]
+}
+
+run "no_agent_app_yet" {
+  command = plan
+
+  variables {
+    agents_app_id = "" # GitHub variable AGENTS_APP_ID not set: the environment has no agent app yet
+  }
+
+  assert {
+    condition     = azurerm_api_management_named_value.agents_app_id.value == "not-configured"
+    error_message = "Without an agent app, agents-app-id is not-configured: agents take Foundry tokens only, tools the calling project's identity."
+  }
+}
+
+run "agent_app_id_must_be_a_client_id" {
+  command = plan
+
+  variables {
+    agents_app_id = "ai-gateway-agents"
+  }
+
+  expect_failures = [var.agents_app_id]
 }
