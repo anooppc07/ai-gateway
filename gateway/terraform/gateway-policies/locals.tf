@@ -21,6 +21,10 @@ locals {
   content_safety_set = can(local.env.gateway.content_safety.account_name) && can(local.env.gateway.content_safety.resource_group)
   content_safety     = local.content_safety_set ? local.env.gateway.content_safety : { account_name = "not-set", resource_group = "not-set" }
 
+  # Azure AI Language account for PII detection (agent-pii fragment). Optional: named value pii-language-endpoint is
+  # "none" without it, and agents that ask for the Language service then get their on_unavailable answer.
+  language_set = var.language_account != "" && var.language_resource_group != ""
+
   # Application Insights the gateway sends telemetry and token metrics to (optional: gateway.app_insights).
   app_insights_set = can(local.env.gateway.app_insights.name) && can(local.env.gateway.app_insights.resource_group)
 

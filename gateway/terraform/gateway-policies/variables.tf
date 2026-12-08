@@ -55,6 +55,18 @@ variable "content_safety_resource_group" {
   default     = ""
 }
 
+variable "language_account" {
+  description = "Azure AI Language account (kind TextAnalytics) for the agent-pii fragment's PII detection (optional: without it, agents can use regex patterns only). GitHub variable LANGUAGE_ACCOUNT."
+  type        = string
+  default     = ""
+}
+
+variable "language_resource_group" {
+  description = "Its resource group. GitHub variable LANGUAGE_RESOURCE_GROUP."
+  type        = string
+  default     = ""
+}
+
 variable "app_insights_name" {
   description = "Application Insights for gateway telemetry and token metrics (optional). GitHub variable APP_INSIGHTS_NAME."
   type        = string

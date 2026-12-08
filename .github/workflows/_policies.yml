@@ -34,6 +34,8 @@ jobs:
       TF_VAR_apim_identity_client_id: ${{ vars.APIM_IDENTITY_CLIENT_ID }}   # empty: APIM's system-assigned identity
       TF_VAR_content_safety_account: ${{ vars.CONTENT_SAFETY_ACCOUNT }}
       TF_VAR_content_safety_resource_group: ${{ vars.CONTENT_SAFETY_RESOURCE_GROUP }}
+      TF_VAR_language_account: ${{ vars.LANGUAGE_ACCOUNT }}                 # optional: PII detection (agent-pii)
+      TF_VAR_language_resource_group: ${{ vars.LANGUAGE_RESOURCE_GROUP }}
       TF_VAR_app_insights_name: ${{ vars.APP_INSIGHTS_NAME }}
       TF_VAR_app_insights_resource_group: ${{ vars.APP_INSIGHTS_RESOURCE_GROUP }}
       # The environment's coordinates: variables of the GitHub environment (nothing about environments is in Git).

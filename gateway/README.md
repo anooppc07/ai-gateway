@@ -212,7 +212,7 @@ the agent and project pipelines only write thin policies that include them by na
 |---|---|
 | Change | `gateway/policy-fragments/<id>.xml` (file name = fragment ID) |
 | Workflow | `gateway-policy-deployment.yml` (unit `_policies.yml`) |
-| Terraform stack | `gateway/terraform/gateway-policies` (fragments, the named values `gateway-tenant-id` and `ks-gateway-all` (global kill switch), the Content Safety backend `content-safety`, the Application Insights logger) |
+| Terraform stack | `gateway/terraform/gateway-policies` (fragments, the named values `gateway-tenant-id`, `ks-gateway-all` (global kill switch) and `pii-language-endpoint` (Azure AI Language for `agent-pii`, or `none`), the Content Safety backend `content-safety`, the Application Insights logger) |
 | State file | `ai-gateway-policies-<env>.tfstate` |
 | Stages | dev on merge; uat and prd on release tags, after approval, when `PLATFORM_ENVIRONMENTS` lists them |
 
@@ -227,6 +227,24 @@ The project repository's agent release (`register`) and onboarding plan both che
 are on the gateway, and stop with "run the gateway policy first" if not; each project's next run (or a manual run)
 verifies a fragment change end to end. A fragment change reaches every project of an environment at once and has no
 evaluation gate: review it like platform code, and let it prove itself in dev before tagging.
+
+### PII check on agent calls (`agent-pii`, `agent-pii-outbound`)
+
+Per agent, opt in (`agent.yaml` `pii`, project repository; an agent without it isn't checked). The agent operation
+policy sets the agent's settings as variables and includes `agent-pii` after `project-inbound` (so refused, suspended
+or over-limit calls cost no check) and `agent-pii-outbound` in outbound.
+
+| Step | What happens |
+|---|---|
+| What is checked | the caller's own text in a Responses or Conversations request: `input` (string or items) and `items`, user messages only, string content and `input_text` parts. Instructions, tool outputs, other fields and requests without a JSON body are not |
+| 1. Regex patterns | the agent's patterns, each limited to 100 ms: a match becomes `[Name]`. APIM expressions can't read match positions or groups (`Match.Index`, `Group.Value` aren't allowed), so context such as "account" before a number is written as a lookbehind, not a group |
+| 2. Azure AI Language | when the agent uses it: `POST {{pii-language-endpoint}}/language/:analyze-text?api-version=2025-11-01`, `PiiEntityRecognition`, APIM's managed identity, `stringIndexType` `Utf16CodeUnit`, `loggingOptOut`. Text in documents of at most 5,000 characters (cut at a space), at most 5 per request (about 25,000 characters). Findings at or above the agent's confidence, not excluded, become `[Category]` |
+| 3. Mode | `detect`: request unchanged; `redact`: the agent gets the tagged text (so Foundry never stores the values); `block`: `400 pii_detected` with the categories |
+| Failure | the Language call fails, a pattern times out, or the text is too long: the agent's `on_unavailable` decides, `block` (`503 pii_check_unavailable` / `413 pii_check_too_large`, default) or `allow` (regex findings still apply). `detect` never refuses |
+| Headers | `x-pii-detected` (categories and counts, e.g. `Email:1,THMobile:2`, or `none`; never values), `x-pii-check` (`ok`, `regex-only`, `language-unavailable`, `too-large`, `not-checked`, `error`) |
+
+Not checked: the agent's answers, and text that reaches the model another way (tool results, toolboxes, knowledge).
+Gateway telemetry logs no bodies, so the values the check sees aren't logged either.
 
 ## Kill switch, rollback, retirement
 
@@ -330,6 +348,8 @@ project and agent policies.
 | `llm-token-limit token-quota` | yes, must return `long` (`@(…L)`) |
 | `set-backend-service backend-id`, `rewrite-uri template` | yes |
 | `llm-content-safety` `threshold`, `shield-prompt`, `enforce-on-completions` | yes |
+| `send-request` `ignore-error` | **no**: literal (`agent-pii`: `true`, so a Language failure is handled by the agent's `on_unavailable`) |
+| `Regex` in expressions | constructor, `IsMatch`, `Match`, `Matches`, `Replace`, `Split` only; `Match` exposes only `Groups`/`Result`/`Empty` and `Group` only `Success`/`Captures`: no positions or values, so `agent-pii` replaces matches with `Replace` and counts the tags |
 
 ## Limits and notes
 

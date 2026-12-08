@@ -48,7 +48,7 @@ shared policy, or the environment's models), so a stage is a single box, not a m
 
 | Pipeline | What it does | Terraform state |
 |---|---|---|
-| `gateway-policy-deployment`: the shared gateway policy | the **policy fragments** in `gateway/policy-fragments/` (kill switches, limits, routing, identity checks, content safety) that every project's agent, model and tool API includes; the **all-APIs policy** `gateway/policy-global/all-apis.xml` (the forward every API's `<base />` reaches; streaming for APIs that set `stream-response`); the **global kill switch** `ks-gateway-all` (created `active` once); the named values `gateway-tenant-id` and `apim-identity-client-id` (which identity APIM calls with: `systemAssigned`, or a user-assigned client ID); the **Content Safety backend** `content-safety` (managed identity); the gateway's Application Insights logger. A change reaches every project of the environment at once, with no project redeployed. Smoke test: every fragment is on the gateway, the global kill switch state, the model registry | `ai-gateway-policies-<env>.tfstate` |
+| `gateway-policy-deployment`: the shared gateway policy | the **policy fragments** in `gateway/policy-fragments/` (kill switches, limits, routing, identity checks, content safety) that every project's agent, model and tool API includes; the **all-APIs policy** `gateway/policy-global/all-apis.xml` (the forward every API's `<base />` reaches; streaming for APIs that set `stream-response`); the **global kill switch** `ks-gateway-all` (created `active` once); the named values `gateway-tenant-id`, `apim-identity-client-id` and `pii-language-endpoint` (Azure AI Language for the PII check, or `none`) (which identity APIM calls with: `systemAssigned`, or a user-assigned client ID); the **Content Safety backend** `content-safety` (managed identity); the gateway's Application Insights logger. A change reaches every project of the environment at once, with no project redeployed. Smoke test: every fragment is on the gateway, the global kill switch state, the model registry | `ai-gateway-policies-<env>.tfstate` |
 | `model-platform-deployment`: host the models | for each model of the environment's hosting accounts (`gateway/foundry-accounts/<account>/` with `environment: <env>`): the deployment (version, SKU, capacity) with its **guardrail**, an APIM **backend**, a **registry entry** `model-meta-<model>`, a **kill switch** `ks-model-<model>` (created `active` once), the `platform-models` product and its **catalog page** (API *Model catalog*: every model and its model card). Smoke test (deployment healthy, backend registered, kill switch set), then the Developer Portal. **It creates no API anyone can call:** each project gets its own model API, `models/<project>`, from use-case onboarding in the project repository | `ai-gateway-models-<env>.tfstate` |
 
 **When a run stops, nothing has changed yet** if it stops in a plan: a fragment file doesn't start with `<fragment>`,
@@ -95,6 +95,7 @@ as **variables** (not secrets); the jobs pass them to Terraform (`TF_VAR_*`) and
 | `APIM_SUBSCRIPTION_ID`, `APIM_RESOURCE_GROUP`, `APIM_NAME` | the gateway (URL `https://<APIM_NAME>.azure-api.net`) | `apim-agents-3471ad` |
 | `MODELS_PRODUCT` | the model catalog product | `platform-models` |
 | `CONTENT_SAFETY_ACCOUNT`, `CONTENT_SAFETY_RESOURCE_GROUP` | Azure AI Content Safety for the prompt checks (required) | `cs-tst-3471ad` |
+| `LANGUAGE_ACCOUNT`, `LANGUAGE_RESOURCE_GROUP` | Azure AI Language for the agents' PII check (optional; fragment `agent-pii`, named value `pii-language-endpoint`, `none` without it: agents can then use regex patterns only). Southeast Asia, so checked text stays in the region (`gateway/test-setup/5-language-pii.sh`) | `lang-dev-3471ad` |
 | `APP_INSIGHTS_NAME`, `APP_INSIGHTS_RESOURCE_GROUP` | gateway telemetry and token metrics (optional) | `aiazrgtstmodelnpr013471ad` |
 | `PORTAL_ANONYMOUS` | products visible in the portal without sign-in | `false` |
 | `APIM_IDENTITY_CLIENT_ID` | optional: client ID of a **user-assigned** identity attached to APIM, which APIM then uses for its calls (Foundry models and agents, Content Safety, tool backends), named value `apim-identity-client-id`. Empty: APIM's **system-assigned** identity (named value `systemAssigned`). Removing it switches back | empty (dev: `id-apim-agents-3471ad` is created and attached, not switched on yet) |
@@ -113,12 +114,14 @@ folders under `gateway/foundry-accounts/` (`account.yaml`). The project reposito
 | Pipeline identity | **Foundry Account Owner** | each hosting Foundry account | model deployments and guardrails |
 | | **API Management Service Contributor** | the APIM instance | backends, named values, fragments, products, portal |
 | | **Reader** | the Content Safety account | lookup for the backend |
+| | **Reader** | the Language account (if any) | lookup for `pii-language-endpoint` |
 | | **Storage Blob Data Contributor** | the Terraform state container | state |
 | | Federated credential | the identity, trusting `repo:<owner>@<id>/ai-gateway@<id>:environment:model-<env>` | GitHub OIDC sign-in |
 | | Role `agents.all` | the agent app (Entra) | the agent pipeline's smoke tests call every agent (`scripts/setup_agents_app.py`); no Entra rights |
 | APIM managed identity (runtime): system-assigned, or the user-assigned one in `APIM_IDENTITY_CLIENT_ID` | **Foundry User** | each hosting account and the agent account | call the models and the agents |
 | | **Foundry Agent User Identity Impersonation** (custom) | the agent account | pass the caller's identity to hosted agents |
 | | **Cognitive Services User** | the Content Safety account | prompt checks |
+| | **Cognitive Services User** | the Language account (if any) | PII checks (`agent-pii`) |
 | Platform engineer (platform stack) | Owner, or Contributor + Role Based Access Control Administrator | the platform resource group | create resources and role assignments |
 
 ### APIM's identity: system-assigned or user-assigned

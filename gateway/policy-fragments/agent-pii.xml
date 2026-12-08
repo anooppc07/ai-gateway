@@ -1,0 +1,312 @@
+<fragment>
+  <!-- Personal data (PII) check of what the CALLER sends to an agent. Shared by every agent operation, inbound, after
+       project-inbound and before agent-route (agent-deployment templates/agent-operation-policy.xml), so refused,
+       suspended or over-limit calls cost no check. Deployed by gateway-policy-deployment.
+
+       Per agent (agent.yaml pii, set by the agent pipeline as variables): pii-mode off | detect | redact | block,
+       pii-patterns (regex patterns, JSON [{"name","regex"}]), pii-language-service ("true": also Azure AI Language
+       PII detection), pii-language, pii-categories and pii-exclude (comma-separated Language categories),
+       pii-min-confidence (0-100), pii-on-unavailable block | allow. An agent without pii (mode off) skips all of it.
+
+       What is checked: the caller's own text in a Responses or Conversations request ("input" and "items": user
+       messages, string content and input_text parts). Instructions, tool outputs and other fields are not. Requests
+       without a JSON body (GET, DELETE, invocations payloads) are not checked.
+         1. regex patterns, here (100 ms each): a match becomes [Name]
+         2. Azure AI Language PII detection (named value pii-language-endpoint, APIM managed identity, api-version
+            2025-11-01), when the agent uses it: findings at or above min-confidence, not excluded, become [Category]
+         3. detect: request unchanged; redact: the agent gets the text with the tags; block: 400 pii_detected
+       Response headers x-pii-detected (categories and counts, never values) and x-pii-check (ok, regex-only,
+       language-unavailable, too-large, not-checked, error), set by agent-pii-outbound and on refusals.
+       If the Language service fails or the text is longer than 5 documents of 5,000 characters (about 25,000), the
+       agent's on_unavailable decides: block (503 pii_check_unavailable / 413 pii_check_too_large; default) or allow
+       (regex findings still apply). detect never refuses. -->
+  <choose>
+    <when condition="@{
+    var mode = context.Variables.GetValueOrDefault&lt;string&gt;(&quot;pii-mode&quot;, &quot;off&quot;);
+    var method = context.Request.Method;
+    return (mode == &quot;detect&quot; || mode == &quot;redact&quot; || mode == &quot;block&quot;) &amp;&amp; (method == &quot;POST&quot; || method == &quot;PUT&quot; || method == &quot;PATCH&quot;);
+}">
+      <set-variable name="pii-prep" value="@{
+    // 1. Find the caller's text, apply the agent's regex patterns, cut the text into Language documents.
+    var result = new JObject(new JProperty(&quot;state&quot;, &quot;skip&quot;));
+    try {
+        JObject body;
+        try {
+            body = JObject.Parse(context.Request.Body.As&lt;string&gt;(preserveContent: true));
+        } catch (Exception) {
+            return result.ToString();   // not JSON (e.g. an invocations payload): not checked
+        }
+
+    var slots = new List&lt;JValue&gt;();
+    foreach (var key in new[] { &quot;input&quot;, &quot;items&quot; }) {
+        var t = body[key];
+        if (t == null) { continue; }
+        if (t.Type == JTokenType.String) { slots.Add((JValue)t); continue; }
+        if (t.Type != JTokenType.Array) { continue; }
+        foreach (var item in (JArray)t) {
+            if (item.Type == JTokenType.String) { slots.Add((JValue)item); continue; }
+            if (item.Type != JTokenType.Object) { continue; }
+            var role = item[&quot;role&quot;] != null &amp;&amp; item[&quot;role&quot;].Type == JTokenType.String ? (string)item[&quot;role&quot;] : null;
+            var type = item[&quot;type&quot;] != null &amp;&amp; item[&quot;type&quot;].Type == JTokenType.String ? (string)item[&quot;type&quot;] : null;
+            if ((role != null &amp;&amp; role != &quot;user&quot;) || (type != null &amp;&amp; type != &quot;message&quot;)) { continue; }
+            var content = item[&quot;content&quot;];
+            if (content == null) { continue; }
+            if (content.Type == JTokenType.String) { slots.Add((JValue)content); continue; }
+            if (content.Type != JTokenType.Array) { continue; }
+            foreach (var part in (JArray)content) {
+                if (part.Type != JTokenType.Object) { continue; }
+                var ptype = part[&quot;type&quot;] != null &amp;&amp; part[&quot;type&quot;].Type == JTokenType.String ? (string)part[&quot;type&quot;] : null;
+                var ptext = part[&quot;text&quot;];
+                if ((ptype == &quot;input_text&quot; || ptype == &quot;text&quot;) &amp;&amp; ptext != null &amp;&amp; ptext.Type == JTokenType.String) {
+                    slots.Add((JValue)ptext);
+                }
+            }
+        }
+    }
+
+        if (slots.Count == 0) { return result.ToString(); }
+        var found = new JObject();
+        var texts = new JArray();
+        var patterns = JArray.Parse(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;pii-patterns&quot;, &quot;[]&quot;));
+        foreach (var slot in slots) {
+            var s = (string)slot.Value;
+            foreach (var pt in patterns) {
+                var name = (string)pt[&quot;name&quot;];
+                var tag = &quot;[&quot; + name + &quot;]&quot;;
+                var rx = new Regex((string)pt[&quot;regex&quot;], RegexOptions.None, TimeSpan.FromMilliseconds(100));
+                if (!rx.IsMatch(s)) { continue; }
+                var before = (s.Length - s.Replace(tag, &quot;&quot;).Length) / tag.Length;
+                s = rx.Replace(s, tag);
+                var n = (s.Length - s.Replace(tag, &quot;&quot;).Length) / tag.Length - before;
+                if (n &gt; 0) { found[name] = (found[name] == null ? 0 : (int)found[name]) + n; }
+            }
+            texts.Add(s);
+        }
+        // Language documents: at most 5,120 characters each, 5 per request. Pieces of at most 5,000 UTF-16 units,
+        // cut at a space where there is one in the last 1,000 (so a value isn't split), never inside a surrogate pair.
+        var chunks = new JArray();
+        if (context.Variables.GetValueOrDefault&lt;string&gt;(&quot;pii-language-service&quot;, &quot;false&quot;) == &quot;true&quot;) {
+            for (var i = 0; i &lt; texts.Count; i++) {
+                var s = (string)texts[i];
+                if (s.Trim().Length == 0) { continue; }
+                var start = 0;
+                var c = 0;
+                while (start &lt; s.Length) {
+                    var end = s.Length;
+                    if (end - start &gt; 5000) {
+                        end = start + 5000;
+                        var j = end - 1;
+                        while (j &gt; start + 4000 &amp;&amp; !char.IsWhiteSpace(s[j])) { j--; }
+                        if (j &gt; start + 4000) { end = j + 1; } else if (char.IsHighSurrogate(s[end - 1])) { end--; }
+                    }
+                    chunks.Add(new JObject(new JProperty(&quot;id&quot;, i + &quot;-&quot; + c), new JProperty(&quot;slot&quot;, i),
+                        new JProperty(&quot;start&quot;, start), new JProperty(&quot;text&quot;, s.Substring(start, end - start))));
+                    start = end;
+                    c++;
+                }
+            }
+        }
+        result[&quot;state&quot;] = chunks.Count &gt; 5 ? &quot;too_large&quot; : &quot;ready&quot;;
+        result[&quot;found&quot;] = found;
+        result[&quot;texts&quot;] = texts;
+        result[&quot;chunks&quot;] = chunks;
+        return result.ToString();
+    } catch (Exception) {
+        return new JObject(new JProperty(&quot;state&quot;, &quot;error&quot;)).ToString();   // e.g. a pattern ran past its 100 ms
+    }
+}" />
+      <choose>
+        <when condition="@{
+    if (&quot;{{pii-language-endpoint}}&quot; == &quot;none&quot;) { return false; }
+    var prep = JObject.Parse(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;pii-prep&quot;));
+    return (string)prep[&quot;state&quot;] == &quot;ready&quot; &amp;&amp; ((JArray)prep[&quot;chunks&quot;]).Count &gt; 0;
+}">
+          <send-request mode="new" response-variable-name="pii-language-response" timeout="10" ignore-error="true">
+            <set-url>{{pii-language-endpoint}}/language/:analyze-text?api-version=2025-11-01</set-url>
+            <set-method>POST</set-method>
+            <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
+            <set-body>@{
+    var prep = JObject.Parse(context.Variables.GetValueOrDefault&lt;string&gt;("pii-prep"));
+    var language = context.Variables.GetValueOrDefault&lt;string&gt;("pii-language", "en");
+    var documents = new JArray();
+    foreach (var c in (JArray)prep["chunks"]) {
+        documents.Add(new JObject(new JProperty("id", (string)c["id"]), new JProperty("language", language),
+            new JProperty("text", (string)c["text"])));
+    }
+    var parameters = new JObject(new JProperty("modelVersion", "latest"),
+        new JProperty("stringIndexType", "Utf16CodeUnit"), new JProperty("loggingOptOut", true));
+    var categories = context.Variables.GetValueOrDefault&lt;string&gt;("pii-categories", "").Split(',')
+        .Select(x =&gt; x.Trim()).Where(x =&gt; x.Length &gt; 0).ToArray();
+    if (categories.Length &gt; 0) { parameters["piiCategories"] = new JArray(categories); }
+    return new JObject(new JProperty("kind", "PiiEntityRecognition"),
+        new JProperty("analysisInput", new JObject(new JProperty("documents", documents))),
+        new JProperty("parameters", parameters)).ToString();
+}</set-body>
+            <authentication-managed-identity resource="https://cognitiveservices.azure.com" client-id="{{apim-identity-client-id}}" />
+          </send-request>
+        </when>
+      </choose>
+      <set-variable name="pii-result" value="@{
+    // 2. Merge the Language findings into the text (replaced from the end, overlaps skipped), write the text back.
+    try {
+        var prep = JObject.Parse(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;pii-prep&quot;));
+        var state = (string)prep[&quot;state&quot;];
+        if (state == &quot;skip&quot; || state == &quot;error&quot;) {
+            return new JObject(new JProperty(&quot;state&quot;, state), new JProperty(&quot;language&quot;, &quot;skipped&quot;),
+                new JProperty(&quot;found&quot;, new JObject())).ToString();
+        }
+        var found = (JObject)prep[&quot;found&quot;];
+        var texts = ((JArray)prep[&quot;texts&quot;]).Select(x =&gt; (string)x).ToList();
+        var chunks = (JArray)prep[&quot;chunks&quot;];
+        var language = &quot;skipped&quot;;
+        if (state == &quot;ready&quot; &amp;&amp; chunks.Count &gt; 0) {
+            language = &quot;unavailable&quot;;
+            var response = context.Variables.GetValueOrDefault&lt;IResponse&gt;(&quot;pii-language-response&quot;);
+            if (response != null &amp;&amp; response.StatusCode == 200) {
+                var results = response.Body.As&lt;JObject&gt;()[&quot;results&quot;];
+                var documents = results == null ? null : results[&quot;documents&quot;] as JArray;
+                var errors = results == null ? null : results[&quot;errors&quot;] as JArray;
+                if (documents != null &amp;&amp; documents.Count == chunks.Count &amp;&amp; (errors == null || errors.Count == 0)) {
+                    var exclude = new HashSet&lt;string&gt;(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;pii-exclude&quot;, &quot;&quot;)
+                        .Split(',').Select(x =&gt; x.Trim()).Where(x =&gt; x.Length &gt; 0));
+                    var minConfidence = int.Parse(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;pii-min-confidence&quot;, &quot;0&quot;)) / 100.0;
+                    var byId = new Dictionary&lt;string, JToken&gt;();
+                    foreach (var c in chunks) { byId[(string)c[&quot;id&quot;]] = c; }
+                    var spans = new List&lt;JObject&gt;();
+                    foreach (var d in documents) {
+                        var chunk = byId[(string)d[&quot;id&quot;]];
+                        foreach (var e in (JArray)d[&quot;entities&quot;]) {
+                            var category = (string)e[&quot;category&quot;];
+                            if (exclude.Contains(category) || (double)e[&quot;confidenceScore&quot;] &lt; minConfidence) { continue; }
+                            spans.Add(new JObject(new JProperty(&quot;slot&quot;, (int)chunk[&quot;slot&quot;]),
+                                new JProperty(&quot;start&quot;, (int)chunk[&quot;start&quot;] + (int)e[&quot;offset&quot;]),
+                                new JProperty(&quot;length&quot;, (int)e[&quot;length&quot;]), new JProperty(&quot;category&quot;, category)));
+                        }
+                    }
+                    for (var i = 0; i &lt; texts.Count; i++) {
+                        var s = texts[i];
+                        var limit = s.Length;
+                        foreach (var span in spans.Where(x =&gt; (int)x[&quot;slot&quot;] == i).OrderByDescending(x =&gt; (int)x[&quot;start&quot;])) {
+                            var st = (int)span[&quot;start&quot;];
+                            var ln = (int)span[&quot;length&quot;];
+                            if (st &lt; 0 || ln &lt;= 0 || st + ln &gt; limit) { continue; }   // overlaps the one replaced after it
+                            var category = (string)span[&quot;category&quot;];
+                            s = s.Substring(0, st) + &quot;[&quot; + category + &quot;]&quot; + s.Substring(st + ln);
+                            limit = st;
+                            found[category] = (found[category] == null ? 0 : (int)found[category]) + 1;
+                        }
+                        texts[i] = s;
+                    }
+                    language = &quot;ok&quot;;
+                }
+            }
+        }
+        // Same walk as in pii-prep: the same slots in the same order.
+        var body = JObject.Parse(context.Request.Body.As&lt;string&gt;(preserveContent: true));
+
+    var slots = new List&lt;JValue&gt;();
+    foreach (var key in new[] { &quot;input&quot;, &quot;items&quot; }) {
+        var t = body[key];
+        if (t == null) { continue; }
+        if (t.Type == JTokenType.String) { slots.Add((JValue)t); continue; }
+        if (t.Type != JTokenType.Array) { continue; }
+        foreach (var item in (JArray)t) {
+            if (item.Type == JTokenType.String) { slots.Add((JValue)item); continue; }
+            if (item.Type != JTokenType.Object) { continue; }
+            var role = item[&quot;role&quot;] != null &amp;&amp; item[&quot;role&quot;].Type == JTokenType.String ? (string)item[&quot;role&quot;] : null;
+            var type = item[&quot;type&quot;] != null &amp;&amp; item[&quot;type&quot;].Type == JTokenType.String ? (string)item[&quot;type&quot;] : null;
+            if ((role != null &amp;&amp; role != &quot;user&quot;) || (type != null &amp;&amp; type != &quot;message&quot;)) { continue; }
+            var content = item[&quot;content&quot;];
+            if (content == null) { continue; }
+            if (content.Type == JTokenType.String) { slots.Add((JValue)content); continue; }
+            if (content.Type != JTokenType.Array) { continue; }
+            foreach (var part in (JArray)content) {
+                if (part.Type != JTokenType.Object) { continue; }
+                var ptype = part[&quot;type&quot;] != null &amp;&amp; part[&quot;type&quot;].Type == JTokenType.String ? (string)part[&quot;type&quot;] : null;
+                var ptext = part[&quot;text&quot;];
+                if ((ptype == &quot;input_text&quot; || ptype == &quot;text&quot;) &amp;&amp; ptext != null &amp;&amp; ptext.Type == JTokenType.String) {
+                    slots.Add((JValue)ptext);
+                }
+            }
+        }
+    }
+
+        for (var i = 0; i &lt; slots.Count &amp;&amp; i &lt; texts.Count; i++) { slots[i].Value = texts[i]; }
+        return new JObject(new JProperty(&quot;state&quot;, state), new JProperty(&quot;language&quot;, language),
+            new JProperty(&quot;found&quot;, found), new JProperty(&quot;body&quot;, body.ToString())).ToString();
+    } catch (Exception) {
+        return new JObject(new JProperty(&quot;state&quot;, &quot;error&quot;), new JProperty(&quot;language&quot;, &quot;skipped&quot;),
+            new JProperty(&quot;found&quot;, new JObject())).ToString();
+    }
+}" />
+      <set-variable name="pii-outcome" value="@{
+    // 3. pass | redact | block | unavailable | too_large
+    var r = JObject.Parse(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;pii-result&quot;));
+    var mode = context.Variables.GetValueOrDefault&lt;string&gt;(&quot;pii-mode&quot;, &quot;off&quot;);
+    var state = (string)r[&quot;state&quot;];
+    var failed = state == &quot;error&quot; || state == &quot;too_large&quot; || (string)r[&quot;language&quot;] == &quot;unavailable&quot;;
+    var count = ((JObject)r[&quot;found&quot;]).Properties().Sum(p =&gt; (int)p.Value);
+    if (failed &amp;&amp; mode != &quot;detect&quot; &amp;&amp; context.Variables.GetValueOrDefault&lt;string&gt;(&quot;pii-on-unavailable&quot;, &quot;block&quot;) == &quot;block&quot;) {
+        return state == &quot;too_large&quot; ? &quot;too_large&quot; : &quot;unavailable&quot;;
+    }
+    if (count &gt; 0 &amp;&amp; mode == &quot;block&quot;) { return &quot;block&quot;; }
+    if (count &gt; 0 &amp;&amp; mode == &quot;redact&quot; &amp;&amp; r[&quot;body&quot;] != null) { return &quot;redact&quot;; }
+    return &quot;pass&quot;;
+}" />
+      <set-variable name="pii-detected" value="@{
+    // Categories and counts only, never the values: &quot;Email:1,THMobile:2&quot;, or &quot;none&quot;.
+    var r = JObject.Parse(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;pii-result&quot;));
+    var found = ((JObject)r[&quot;found&quot;]).Properties().Select(p =&gt; p.Name + &quot;:&quot; + (int)p.Value).ToList();
+    return found.Count == 0 ? &quot;none&quot; : string.Join(&quot;,&quot;, found);
+}" />
+      <set-variable name="pii-check" value="@{
+    // ok | regex-only (no Language service) | language-unavailable | too-large | not-checked | error
+    var r = JObject.Parse(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;pii-result&quot;));
+    var state = (string)r[&quot;state&quot;];
+    var language = (string)r[&quot;language&quot;];
+    if (state == &quot;skip&quot;) { return &quot;not-checked&quot;; }
+    if (state == &quot;error&quot;) { return &quot;error&quot;; }
+    if (state == &quot;too_large&quot;) { return &quot;too-large&quot;; }
+    if (language == &quot;unavailable&quot;) { return &quot;language-unavailable&quot;; }
+    return language == &quot;ok&quot; ? &quot;ok&quot; : &quot;regex-only&quot;;
+}" />
+      <choose>
+        <when condition="@(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;pii-outcome&quot;) == &quot;block&quot;)">
+          <return-response>
+            <set-status code="400" reason="Bad Request" />
+            <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
+        <set-header name="x-pii-detected" exists-action="override"><value>@(context.Variables.GetValueOrDefault&lt;string&gt;("pii-detected"))</value></set-header>
+        <set-header name="x-pii-check" exists-action="override"><value>@(context.Variables.GetValueOrDefault&lt;string&gt;("pii-check"))</value></set-header>
+            <set-body>@{
+    var r = JObject.Parse(context.Variables.GetValueOrDefault&lt;string&gt;("pii-result"));
+    var categories = ((JObject)r["found"]).Properties().Select(p =&gt; p.Name).ToList();
+    return new JObject(new JProperty("error", new JObject(
+        new JProperty("code", "pii_detected"),
+        new JProperty("message", "The request contains personal data (" + string.Join(", ", categories) + ") that this agent does not accept. Remove it and try again."),
+        new JProperty("categories", new JArray(categories))))).ToString();
+}</set-body>
+          </return-response>
+        </when>
+        <when condition="@(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;pii-outcome&quot;) == &quot;unavailable&quot; || context.Variables.GetValueOrDefault&lt;string&gt;(&quot;pii-outcome&quot;) == &quot;too_large&quot;)">
+          <return-response>
+            <set-status code="@(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;pii-outcome&quot;) == &quot;too_large&quot; ? 413 : 503)" reason="@(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;pii-outcome&quot;) == &quot;too_large&quot; ? &quot;Payload Too Large&quot; : &quot;Service Unavailable&quot;)" />
+            <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
+        <set-header name="x-pii-detected" exists-action="override"><value>@(context.Variables.GetValueOrDefault&lt;string&gt;("pii-detected"))</value></set-header>
+        <set-header name="x-pii-check" exists-action="override"><value>@(context.Variables.GetValueOrDefault&lt;string&gt;("pii-check"))</value></set-header>
+            <set-body>@{
+    var tooLarge = context.Variables.GetValueOrDefault&lt;string&gt;("pii-outcome") == "too_large";
+    return new JObject(new JProperty("error", new JObject(
+        new JProperty("code", tooLarge ? "pii_check_too_large" : "pii_check_unavailable"),
+        new JProperty("message", tooLarge
+            ? "The message is too long for the personal data check (about 25,000 characters). Send a shorter message."
+            : "The personal data check is unavailable, so the request was not sent to the agent. Try again shortly.")))).ToString();
+}</set-body>
+          </return-response>
+        </when>
+        <when condition="@(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;pii-outcome&quot;) == &quot;redact&quot;)">
+          <set-body>@((string)JObject.Parse(context.Variables.GetValueOrDefault&lt;string&gt;("pii-result"))["body"])</set-body>
+        </when>
+      </choose>
+    </when>
+  </choose>
+</fragment>
