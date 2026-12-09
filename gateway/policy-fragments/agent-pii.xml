@@ -5,7 +5,8 @@
 
        Per agent (agent.yaml pii, set by the agent pipeline as variables): pii-mode off | detect | redact | block,
        pii-patterns (regex patterns, JSON [{"name","regex"}]), pii-language-service ("true": also Azure AI Language
-       PII detection), pii-language, pii-categories and pii-exclude (comma-separated Language categories),
+       PII detection), pii-language, pii-categories ("all" or comma-separated Language categories), pii-exclude ("none" or
+       comma-separated),
        pii-min-confidence (0-100), pii-on-unavailable block | allow. An agent without pii (mode off) skips all of it.
 
        What is checked: the caller's own text in a Responses or Conversations request ("input" and "items": user
@@ -136,7 +137,7 @@
     var parameters = new JObject(new JProperty("modelVersion", "latest"),
         new JProperty("stringIndexType", "Utf16CodeUnit"), new JProperty("loggingOptOut", true));
     var categories = context.Variables.GetValueOrDefault&lt;string&gt;("pii-categories", "").Split(',')
-        .Select(x =&gt; x.Trim()).Where(x =&gt; x.Length &gt; 0).ToArray();
+        .Select(x =&gt; x.Trim()).Where(x =&gt; x.Length &gt; 0 &amp;&amp; x != "all").ToArray();
     if (categories.Length &gt; 0) { parameters["piiCategories"] = new JArray(categories); }
     return new JObject(new JProperty("kind", "PiiEntityRecognition"),
         new JProperty("analysisInput", new JObject(new JProperty("documents", documents))),
@@ -168,7 +169,7 @@
                 var errors = results == null ? null : results[&quot;errors&quot;] as JArray;
                 if (documents != null &amp;&amp; documents.Count == chunks.Count &amp;&amp; (errors == null || errors.Count == 0)) {
                     var exclude = new HashSet&lt;string&gt;(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;pii-exclude&quot;, &quot;&quot;)
-                        .Split(',').Select(x =&gt; x.Trim()).Where(x =&gt; x.Length &gt; 0));
+                        .Split(',').Select(x =&gt; x.Trim()).Where(x =&gt; x.Length &gt; 0 &amp;&amp; x != &quot;none&quot;));
                     var minConfidence = int.Parse(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;pii-min-confidence&quot;, &quot;0&quot;)) / 100.0;
                     var byId = new Dictionary&lt;string, JToken&gt;();
                     foreach (var c in chunks) { byId[(string)c[&quot;id&quot;]] = c; }

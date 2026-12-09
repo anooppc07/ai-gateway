@@ -270,6 +270,10 @@ run "pii_check_without_language_account" {
     error_message = "agent-pii should call Language with APIM's identity (skipped when the endpoint is none), use UTF-16 offsets, opt out of service logging, time-limit each regex and answer 400/503/413."
   }
   assert {
+    condition     = strcontains(azurerm_api_management_policy_fragment.shared["agent-pii"].value, "x != \"all\"") && strcontains(azurerm_api_management_policy_fragment.shared["agent-pii"].value, "x != &quot;none&quot;")
+    error_message = "agent-pii should read pii-categories \"all\" as no category filter and pii-exclude \"none\" as no exclusions (the agent pipeline's values when an agent lists none)."
+  }
+  assert {
     condition     = strcontains(azurerm_api_management_policy_fragment.shared["agent-pii-outbound"].value, "x-pii-detected") && strcontains(azurerm_api_management_policy_fragment.shared["agent-pii-outbound"].value, "x-pii-check")
     error_message = "agent-pii-outbound should report the check in response headers."
   }
