@@ -59,10 +59,11 @@ jobs:
         run: |
           # The judge's name (lifecycle.yaml) and its deployed version (its model.yaml) at a commit.
           judge_at() {
-            git show "$1:gateway/lifecycle.yaml" 2>/dev/null | python3 -c "import yaml,sys;print(((yaml.safe_load(sys.stdin) or {}).get('evaluation') or {}).get('judge',{}).get('default',''))"
+            # No lifecycle.yaml at that commit (the base before the pipeline existed): no judge.
+            { git show "$1:gateway/lifecycle.yaml" 2>/dev/null || true; } | python3 -c "import yaml,sys;print(((yaml.safe_load(sys.stdin) or {}).get('evaluation') or {}).get('judge',{}).get('default',''))"
           }
           version_at() {
-            f=$(git ls-tree -r --name-only "$1" -- gateway/foundry-accounts | grep "/models/$2/model.yaml$" | head -1)
+            f=$(git ls-tree -r --name-only "$1" -- gateway/foundry-accounts | grep "/models/$2/model.yaml$" | head -1 || true)
             if [ -n "$f" ]; then git show "$1:$f" | python3 -c "import yaml,sys;print((yaml.safe_load(sys.stdin) or {})['model']['version'])"; fi
           }
           new=${JUDGE_INPUT:-$(judge_at HEAD)}
