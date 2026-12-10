@@ -33,7 +33,9 @@ LABELS = {  # issue form label -> field
     "Business use case": "use_case", "Intended use and limitations": "intended_use", "Risk tier": "tier",
     "AICOE tier record ID": "tier_record", "AI Impact Assessment (AIIA) reference": "aiia",
     "Does the use case affect people (decisions about individuals)?": "affects_people",
+    "New capability or replacement": "relation",
     "Replaces model (optional)": "replaces",
+    "Requesting project(s)": "projects",
     "Evaluation": "evaluation",
     'Evaluators (chat models, with "Choose evaluators" only)': "evaluators",
     "Provider retirement date of this version (connected endpoints only)": "provider_retirement",
@@ -68,7 +70,12 @@ TRAINED_FIELDS = ["base_model", "lineage", "evaluation_record", "model_card", "d
 # (connected), evaluated on the data owner's hold-out data shared read-only. No base model; no provider retirement date.
 CLASSIC_FIELDS = ["aml_endpoint", "target_column", "sensitive_features"]
 CLASSIC_PROFILES = {"classification"}
-OPTIONAL = ({"replaces", "embedding_dimensions", "source", "hosting", "key_secret", "deployment_name", "evaluation",
+# "relation" and "projects" came with onboarding v2: required when the request's form has them, absent on older
+# requests (checked in check()).
+V2_FIELDS = ("relation", "projects")
+NEW_CAPABILITY, REPLACEMENT = ("New capability (doesn't replace a model in use)", "Replaces a model in use (name it below)")
+PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+OPTIONAL = ({"replaces", "relation", "projects", "embedding_dimensions", "source", "hosting", "key_secret", "deployment_name", "evaluation",
              "evaluators", "provider_retirement"}
             | set(CONNECTED_FIELDS) | set(TRAINED_FIELDS) | set(CLASSIC_FIELDS))
 CATALOG, CONNECTED, TRAINED = ("Platform-provided (Foundry catalog)", "Third-party provider (connected)",
@@ -288,6 +295,105 @@ def hosting_account(environment="dev"):
     return found[0] if len(found) == 1 else None
 
 
+def requesting_projects(fields):
+    return [p.strip().lower() for p in re.split(r"[,\s]+", fields.get("projects") or "") if p.strip()]
+
+
+def v2_errors(fields):
+    """The onboarding v2 fields, when the request's form has them: an explicit new-or-replacement choice that agrees
+    with "Replaces model", and the requesting projects (who is told when the model is validated)."""
+    errors = []
+    if "relation" in fields:
+        relation, rep = fields.get("relation", ""), fields.get("replaces", "")
+        if not relation:
+            errors.append(f"**{label_of('relation')}** is empty.")
+        elif relation == REPLACEMENT and not rep:
+            errors.append("**Replaces model** is empty, but the request is a replacement: name the model in use it "
+                          "replaces, or choose \"New capability\".")
+        elif relation == NEW_CAPABILITY and rep:
+            errors.append(f"**Replaces model** is `{rep}`, but the request is a new capability: choose \"Replaces a "
+                          "model in use\", or empty the field.")
+        elif relation not in (NEW_CAPABILITY, REPLACEMENT):
+            errors.append(f"**{label_of('relation')}** `{relation}` isn't one of the options.")
+    if "projects" in fields:
+        projects = requesting_projects(fields)
+        if not projects:
+            errors.append(f"**{label_of('projects')}** is empty: name at least one project that needs the model.")
+        bad = [p for p in projects if not PROJECT_RE.match(p)]
+        if bad:
+            errors.append(f"**{label_of('projects')}** `{', '.join(bad)}`: project names are lowercase letters, digits "
+                          "and hyphens, separated by commas.")
+    return errors
+
+
+def model_identity(model):
+    """What a model really is, whatever its gateway name: the provider model and version it serves (connected), the
+    deployment it adopts (fine-tuned), else the catalog model and version."""
+    m = model.get("model") or {}
+    conn, dep = model.get("connected") or {}, model.get("deployment") or {}
+    if conn:
+        return ("connected", conn.get("endpoint", "").rstrip("/").lower(), str(m.get("name", "")).lower(),
+                str(m.get("version", "")))
+    if dep.get("existing"):
+        return ("adopted", str(dep.get("name", "")).lower())
+    return ("catalog", str(m.get("name", "")).lower(), str(m.get("version", "")))
+
+
+def candidate_identity(fields, name):
+    hosting = fields.get("hosting", "")
+    if hosting in CONNECTED_HOSTING:
+        return ("connected", (fields.get("endpoint_url") or "").rstrip("/").lower(),
+                (fields.get("provider_model") or "").lower(), fields.get("model_version", ""))
+    if hosting == FINE_TUNED:
+        return ("adopted", (fields.get("deployment_name") or "").lower())
+    return ("catalog", name, fields.get("model_version", ""))
+
+
+def open_requests(name, issue):
+    """Other open onboarding pull requests for the same gateway name (branches intake/<issue>-<model>). Only in the
+    workflow (it has GH_TOKEN and GITHUB_REPOSITORY); elsewhere, and if GitHub can't be reached, none."""
+    repo = os.environ.get("GITHUB_REPOSITORY")
+    if not (repo and os.environ.get("GH_TOKEN") and name):
+        return []
+    import subprocess
+    try:
+        out = subprocess.run(["gh", "api", "--paginate", f"repos/{repo}/pulls?state=open&per_page=100",
+                              "--jq", ".[].head.ref"], capture_output=True, text=True, timeout=60, check=True).stdout
+    except (subprocess.SubprocessError, OSError) as e:
+        print(f"::warning::Couldn't list open onboarding pull requests: {e}", file=sys.stderr)
+        return []
+    found = []
+    for ref in out.split():
+        m = re.match(r"^intake/(\d+)-(.+)$", ref)
+        if m and m.group(2) == name and m.group(1) != str(issue):
+            found.append(m.group(1))
+    return found
+
+
+def duplicate_errors(fields, name):
+    """The same model under another gateway name, or another open request for this one."""
+    errors = []
+    if name:
+        want = candidate_identity(fields, name)
+        for f in sorted(glob.glob(os.path.join(ACCOUNTS, "*", "models", "*", "model.yaml"))):
+            existing = os.path.basename(os.path.dirname(f))
+            if existing == name:
+                continue   # same gateway name: refused below as already onboarded
+            with open(f, encoding="utf-8") as fh:
+                model = yaml.safe_load(fh) or {}
+            if model.get("purpose") == "judge":
+                continue   # the platform's evaluation judge isn't offered to projects
+            if model_identity(model) == want and all(want[1:]):
+                errors.append(f"This model is already onboarded as `{existing}` (same "
+                              f"{'endpoint, provider model and version' if want[0] == 'connected' else 'deployment' if want[0] == 'adopted' else 'catalog model and version'}): "
+                              f"ask for `{existing}` in your project instead of onboarding it again.")
+        others = open_requests(name, os.environ.get("ISSUE_NUMBER", ""))
+        if others:
+            errors.append(f"Model `{name}` is already requested in {', '.join('#' + o for o in others)}, which is open: "
+                          "add your project to that request instead.")
+    return errors
+
+
 def check(fields):
     errors, refused = [], False
     for label, key in LABELS.items():
@@ -341,6 +447,8 @@ def check(fields):
                 rep_profile = (yaml.safe_load(fh) or {}).get("profile")
             if PROFILES.get(rep_profile) != PROFILES.get(fields.get("profile")):
                 errors.append(f"**Replaces model** `{rep}` is a {rep_profile} model: a model replaces one of the same kind.")
+    errors += v2_errors(fields)
+    errors += duplicate_errors(fields, name)
     choice = fields.get("evaluation", "")
     picked = chosen_evaluators(fields)
     if None in picked:
@@ -430,6 +538,11 @@ def render(fields, issue, out_dir, requester):
         "requested_by": requester,
         "lifecycle": {"state": "onboarded"},   # onboarded -> evaluated -> validated -> retired, each by a merged PR
     }
+    if "projects" in fields:
+        # Who asked for it: told when the model is validated, and can then request it for their own evaluation.
+        governance["requesting_projects"] = requesting_projects(fields)
+    if fields.get("replaces"):
+        governance["replaces"] = fields["replaces"].lower()
     governance["source"] = model["source"]
     if hosting in CONNECTED_HOSTING:
         # Data leaves the platform's Azure boundary: model risk approves where it is processed and under what agreement.
@@ -553,6 +666,8 @@ Onboarding model **{r['model']}** (version {fields['model_version']}, {fields['p
 | Affects people | {people} |
 | Source | {source_line(fields)} |
 | Sponsor / owner | {one_line(fields['sponsor'])} / @{fields['owner'].lstrip('@')} |
+| Requested for projects | {', '.join('`' + p + '`' for p in requesting_projects(fields)) or 'not stated (request made before the field existed)'} |
+| Replaces | {'`' + fields['replaces'].lower() + '`' if fields.get('replaces') else 'nothing: a new capability'} |
 | Capacity | {fields['capacity']}k tokens per minute, version pinned (no automatic upgrade) |
 
 **Intended use and limitations**

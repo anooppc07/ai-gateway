@@ -79,17 +79,39 @@ body:
       placeholder: "1536"
     validations:
       required: false
+  - type: dropdown
+    id: relation
+    attributes:
+      label: New capability or replacement
+      description: >-
+        A replacement is compared with the model it replaces, and the projects using that model are told when it is
+        validated. A new capability is compared with the reference model of its type (or, for the first model of a
+        type, with fixed thresholds).
+      options:
+        - New capability (doesn't replace a model in use)
+        - Replaces a model in use (name it below)
+    validations:
+      required: true
   - type: input
     id: replaces
     attributes:
       label: Replaces model (optional)
       description: >-
-        The model in use that this one would replace (for example gpt-5.4-mini): the evaluation compares the two. Leave
-        empty for a new capability: it is compared with the reference model of its type (or, for the first model of
-        a type, with fixed thresholds).
+        Only for a replacement: the gateway name of the model in use that this one would replace (for example
+        gpt-5.4-mini). It must be validated and of the same kind.
       placeholder: gpt-5.4-mini
     validations:
       required: false
+  - type: input
+    id: projects
+    attributes:
+      label: Requesting project(s)
+      description: >-
+        The project(s) that need this model, as registered on the platform (comma-separated). They are told when the
+        model is validated and can then request it for their own evaluation.
+      placeholder: models-demo, credit-assist
+    validations:
+      required: true
   - type: dropdown
     id: evaluation
     attributes:

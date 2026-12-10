@@ -1,7 +1,8 @@
 # Model intake (Phase 1, step 1): the "Model onboarding request" issue form is the front door; the pull request review
 # is the approval of record.
 #
-#   request opened or edited   check (scripts/intake.py): completeness, pinned version, tier 0 refused.
+#   request opened or edited   check (scripts/intake.py): completeness, pinned version, tier 0 refused, new or
+#                              replacement, requesting projects, the same model already onboarded or requested.
 #     needs information        label intake:needs-info; one comment says what to fix; an open pull request is closed
 #     refused (tier 0)         label intake:refused; the issue is closed
 #     complete                 writes the model folder (model.yaml, docs.md, tests.yaml: AI platform; governance.yaml:
