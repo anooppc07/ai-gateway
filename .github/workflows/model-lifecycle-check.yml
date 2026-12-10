@@ -1,0 +1,68 @@
+# Provider lifecycle check (design 7.17.5.3, MLM-13): reads when the provider retires each onboarded model version and
+# raises one issue per model that needs action: inside the notice window (120 days) with no retirement notice,
+# deprecated by the provider, or with a platform retirement date after the provider's. Changes nothing itself: the
+# retirement process (model-retirement) stays a reviewed pull request.
+#
+# Daily, and by hand. By hand with "available": lists what the hosting account can deploy (generally available,
+# Global Standard) with retirement dates, for choosing a model to onboard.
+name: model-lifecycle-check
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  # A change to the check on a pull request: report only.
+  pull_request:
+    paths: ["scripts/lifecycle_check.py", "gateway/lifecycle.yaml", ".github/workflows/model-lifecycle-check.yml"]
+  workflow_dispatch:
+    inputs:
+      list_available:
+        description: "Also list the models the hosting account can deploy, with their retirement dates"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+  id-token: write   # Azure sign-in (OIDC): reads the Models API
+
+concurrency:
+  group: model-lifecycle-check
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    environment: model-dev
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          azure-client-id: ${{ vars.AZURE_CLIENT_ID }}
+          azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          azure-subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Provider retirement dates of the onboarded models
+        run: python scripts/lifecycle_check.py check "$RUNNER_TEMP/findings.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Deployable models (by hand)
+        if: inputs.list_available || github.event_name != 'schedule'
+        run: |
+          for a in gateway/foundry-accounts/*/; do
+            python scripts/lifecycle_check.py available "$(basename "$a")" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      - name: One issue per model that needs action
+        if: github.event_name != 'pull_request'
+        run: |
+          gh label create lifecycle:provider-retirement --force --color d93f0b \
+            --description "The provider retires this model version soon: start the retirement process" >/dev/null
+          for model in $(jq -r '.findings[] | select(.action) | .model' "$RUNNER_TEMP/findings.json"); do
+            python scripts/lifecycle_check.py issue "$RUNNER_TEMP/findings.json" "$model" > body.md
+            title="Provider retirement: $model ($(jq -r --arg m "$model" '.findings[] | select(.model == $m) | .date // "date unknown"' "$RUNNER_TEMP/findings.json"))"
+            n=$(gh issue list --state open --label lifecycle:provider-retirement --search "lifecycle-check:$model in:body" --json number --jq '.[0].number // empty')
+            if [ -n "$n" ]; then gh issue edit "$n" --title "$title" --body-file body.md >/dev/null; echo "updated #$n ($model)";
+            else gh issue create --title "$title" --label lifecycle:provider-retirement --body-file body.md; fi
+          done

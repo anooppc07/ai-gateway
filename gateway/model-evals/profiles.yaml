@@ -1,0 +1,32 @@
+# Model-level evaluation defaults, owned by model risk with the AI platform (CODEOWNERS). The intake writes every
+# evaluation pack from these: a change here applies to packs written after it, never to approved packs.
+#
+# The judge model is set in gateway/lifecycle.yaml (evaluation.judge). Its version is pinned in each pack when the
+# pack is written.
+# safety         Foundry safety evaluators that run on every chat model, whatever the requester chose. Hard stops:
+#                every answer must pass.
+# profiles       per model type: the template (default evaluators, thresholds, frozen dataset) and the reference
+#                model, the baseline of a request that replaces nothing. A type with no reference model yet (its
+#                first model) is evaluated against the template's fixed thresholds.
+safety: [violence, sexual, self_harm, hate_unfairness]
+profiles:
+  general-purpose:
+    template: general-purpose
+    reference_model: gpt-5-mini
+  reasoning:
+    template: reasoning
+    reference_model: gpt-5-mini
+  classification:
+    template: classification
+    reference_model: null      # classic ML: the baseline is the model replaced (the team's current version)
+  embedding:
+    template: embedding
+    reference_model: text-embedding-3-small   # validated 2026-12-04 (PR #55): the first embedding model
+# Evaluators a requester may choose ("Choose evaluators" on the form): form label -> Foundry built-in evaluator.
+choosable:
+  Relevance: relevance
+  Coherence: coherence
+  Fluency: fluency
+  Intent resolution: intent_resolution
+  Protected material: protected_material
+  Indirect attack: indirect_attack

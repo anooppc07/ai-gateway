@@ -1,0 +1,30 @@
+# Governance record of gpt-5.6-luna, from intake request #45. Owned by model risk (CODEOWNERS): changed
+# only by a reviewed pull request. The requester can't approve it (check separation-of-duties).
+tier: 3
+tier_record: AICOE-123
+aiia: AIIA-9
+affects_people: false
+sponsor: Platform team
+intake_issue: 45
+requested_by: anooppc07
+lifecycle:
+  state: validated
+  evaluation:
+    verdict: pass
+    pack: gateway/model-evals/gpt-5.6-luna.yaml v1
+    baseline: gpt-5-mini
+    baseline_role: reference
+    dataset_sha256: f41ea15b03bca679243446015147279ddcef61fca74953e4488c070bac8ed354
+    queries: 15
+    judge: gpt-5.1
+    judge_version: '2025-11-13'
+    run: https://github.com/anooppc07/ai-gateway/actions/runs/47287716554
+    record: dev/evaluations/gpt-5.6-luna/20261204T071941Z-run47287716554.json
+    at: '2026-12-04T07:19:41+00:00'
+  rollback_target: null
+  monitoring:
+    baseline_record: dev/evaluations/gpt-5.6-luna/20261204T071941Z-run47287716554.json
+    pack: gateway/model-evals/gpt-5.6-luna.yaml v1
+    recheck: scheduled re-evaluation with the same pack, compared with baseline_record;
+      a drop beyond the pack's margin opens an issue
+source: platform

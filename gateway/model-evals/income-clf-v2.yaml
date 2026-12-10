@@ -1,0 +1,36 @@
+# Platform evaluation pack: income-clf-v2 against income-clf-v1, the model it would replace. Written by intake #65 from the
+# classification template (default evaluation for the model type); model risk approves it in the onboarding pull request.
+# A change to it is a new pack version (bump pack_version), approved by model risk. The dataset is frozen:
+# the evaluation record holds its SHA-256, and judge_version pins the judge.
+kind: classification
+candidate: income-clf-v2
+baseline: income-clf-v1
+pack_version: 1
+rows: 2000
+batch: 200
+latency_samples: 30
+metrics:
+  primary: auc
+  floors:
+    auc: 0.8
+    accuracy: 0.8
+    f1: 0.5
+margin: 0.02
+fairness:
+  metric: accuracy
+  max_gap: 0.15
+  min_group: 50
+budget:
+  max_latency_p95_ratio: 1.5
+  max_latency_p95_s: 2.0
+data:
+  uri: https://stholdout8xz29.blob.core.windows.net/holdout/adult/v1/test.csv
+  version: v1
+  sha256: 593f1cb8515d18bce6b270915c79a0f3529b2153be14b745fbf35b373b1520d3
+  target: income
+  positive: '>50K'
+  sensitive_features:
+  - sex
+  - race
+selection: default evaluation for the model type
+baseline_role: replaced

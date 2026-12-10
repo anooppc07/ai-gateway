@@ -12,6 +12,33 @@ resource "azurerm_api_management_named_value" "tenant_id" {
   tags                = ["policy-fragments"]
 }
 
+# The gateway's agent app (Entra), for the token and role check in the agent-caller fragment: its client ID is the
+# audience of callers' tokens. Created once per environment by scripts/setup_agents_app.py (a tenant admin). Until it
+# exists the value is "not-configured": agent-caller then takes Foundry tokens only (no token is ever issued for that
+# audience), tool-caller takes the calling project's identity, and onboarding connects tools with it.
+resource "azurerm_api_management_named_value" "agents_app_id" {
+  name                = "agents-app-id"
+  display_name        = "agents-app-id"
+  api_management_name = data.azurerm_api_management.this.name
+  resource_group_name = data.azurerm_api_management.this.resource_group_name
+  value               = var.agents_app_id != "" ? var.agents_app_id : "not-configured"
+  secret              = false
+  tags                = ["policy-fragments"]
+}
+
+# Which managed identity APIM uses for its own calls (Foundry, Content Safety, tool backends): "systemAssigned" = its
+# system-assigned identity; otherwise the client ID of a user-assigned identity attached to APIM. Read by the
+# fragments model-api-route and project-inbound, and by the tool policies (agent-deployment tool-deploy).
+resource "azurerm_api_management_named_value" "apim_identity" {
+  name                = "apim-identity-client-id"
+  display_name        = "apim-identity-client-id"
+  api_management_name = data.azurerm_api_management.this.name
+  resource_group_name = data.azurerm_api_management.this.resource_group_name
+  value               = local.apim_identity_client_id
+  secret              = false
+  tags                = ["policy-fragments"]
+}
+
 # Global kill switch, checked by agent-guardrails and model-api-route: anything other than "active" stops every
 # agent and model API on this gateway. Created "active"; after that the value belongs to operations (APIM > Named
 # values), so an apply never re-activates a suspended gateway.
@@ -43,7 +70,13 @@ resource "azapi_resource" "content_safety_backend" {
       url         = data.azurerm_cognitive_account.content_safety.endpoint
       protocol    = "http"
       description = "Azure AI Content Safety ${data.azurerm_cognitive_account.content_safety.name}, for the model-content-safety policy fragment"
-      credentials = { managedIdentity = { resource = "https://cognitiveservices.azure.com" } }
+      # Same identity as the policies: clientId of a user-assigned identity, or null for the system-assigned one.
+      # Always set (null, not left out): azapi ignores properties missing from the body, so leaving clientId out
+      # would keep a user-assigned identity after switching back.
+      credentials = { managedIdentity = {
+        resource = "https://cognitiveservices.azure.com"
+        clientId = var.apim_identity_client_id != "" ? var.apim_identity_client_id : null
+      } }
     }
   }
 
@@ -72,5 +105,5 @@ resource "azurerm_api_management_policy_fragment" "shared" {
 
   # Fragments reference named values ({{...}}): APIM refuses to save one whose named value doesn't exist yet.
   # Fragments also reference backends (llm-content-safety backend-id): APIM refuses a fragment whose backend is missing.
-  depends_on = [azurerm_api_management_named_value.tenant_id, azurerm_api_management_named_value.kill_switch_all, azapi_resource.content_safety_backend]
+  depends_on = [azurerm_api_management_named_value.tenant_id, azurerm_api_management_named_value.agents_app_id, azurerm_api_management_named_value.kill_switch_all, azurerm_api_management_named_value.apim_identity, azapi_resource.content_safety_backend]
 }

@@ -1,23 +1,95 @@
 <fragment>
   <!-- Shared by every agent operation, BEFORE <base />. Deployed by gateway-policy-deployment (one copy per APIM).
-       Callers present the same Entra token they would send to Foundry directly (audience https://ai.azure.com, this
-       tenant). The gateway validates it and keeps the caller's object ID in the variable caller-oid; agent-route sends
-       it to hosted agents as x-ms-user-identity, so Foundry isolates sessions and conversations per caller even though
-       it sees APIM's managed identity (project-inbound replaces the Authorization header). Callers can't set their
-       own identity or isolation key: those headers are removed here. -->
-  <validate-jwt header-name="Authorization" failed-validation-httpcode="401" require-scheme="Bearer"
-      failed-validation-error-message="A Microsoft Entra token for https://ai.azure.com from this tenant is required (Authorization: Bearer)."
-      output-token-variable-name="caller-jwt">
-    <openid-config url="https://login.microsoftonline.com/{{gateway-tenant-id}}/v2.0/.well-known/openid-configuration" />
-    <audiences>
-      <audience>https://ai.azure.com</audience>
-    </audiences>
-    <issuers>
-      <issuer>https://sts.windows.net/{{gateway-tenant-id}}/</issuer>
-      <issuer>https://login.microsoftonline.com/{{gateway-tenant-id}}/v2.0</issuer>
-    </issuers>
-  </validate-jwt>
+       Who may call an agent: the tokens its access list accepts (variable agent-access, from agent.yaml `access`, e.g.
+       "gateway", "foundry" or "gateway,foundry"). The caller sends ONE token, in Authorization; with both listed,
+       either kind is accepted and the gateway applies that kind's check (by the token's audience).
+
+         gateway             a token for the gateway's agent app (named value agents-app-id; scope <client ID>/.default)
+                             whose roles claim holds agents.all, agent.<project>.all or agent.<project>.<agent>, else
+                             403 AGENT_NOT_ALLOWED. Foundry sees APIM's managed identity; hosted agents get the caller's
+                             object ID as x-ms-user-identity (per-caller sessions).
+         foundry             the caller's Foundry token (https://ai.azure.com), forwarded to Foundry, which checks the
+                             caller's own Foundry role on the project (e.g. Foundry Agent Consumer). Foundry runs the
+                             agent as the caller.
+
+       Tokens are from this tenant only. No subscription key: limits count per caller (caller-oid). A missing or
+       unknown list means gateway; a missing project or agent name fails closed (403). The forwarded Foundry token goes
+       in variable foundry-token (project-inbound sends it instead of APIM's identity; agent-route then sends no
+       x-ms-user-identity). Callers can't set their own identity or isolation key: those headers are removed here.
+       Reads agent-access, agent-project and agent, set by the project repository's templates/agent-operation-policy.xml. -->
+  <!-- No agent app in this environment yet (named value agents-app-id "not-configured"): no token can be issued for
+       it, so every agent takes the caller's Foundry token, as before the agent app (and as agents published before
+       agent-access existed expect). Once the agent app is set, the access list decides. -->
+  <set-variable name="no-agent-app" value="@(&quot;{{agents-app-id}}&quot; == &quot;not-configured&quot;)" />
+  <set-variable name="access-foundry" value="@((bool)context.Variables[&quot;no-agent-app&quot;] || (context.Variables.GetValueOrDefault&lt;string&gt;(&quot;agent-access&quot;, &quot;&quot;) ?? &quot;&quot;).ToLowerInvariant().Split(',').Any(x => x.Trim() == &quot;foundry&quot;))" />
+  <set-variable name="access-gateway" value="@(!(bool)context.Variables[&quot;no-agent-app&quot;] &amp;&amp; ((context.Variables.GetValueOrDefault&lt;string&gt;(&quot;agent-access&quot;, &quot;&quot;) ?? &quot;&quot;).ToLowerInvariant().Split(',').Any(x => x.Trim() == &quot;gateway&quot;) || !(bool)context.Variables[&quot;access-foundry&quot;]))" />
+  <!-- A Foundry token when the agent accepts one and either it accepts nothing else or the token is for Foundry
+       (audience read without validation here, only to pick the check; validate-jwt below verifies it). -->
+  <set-variable name="use-foundry" value="@{
+    if (!(bool)context.Variables[&quot;access-foundry&quot;]) { return false; }
+    if (!(bool)context.Variables[&quot;access-gateway&quot;]) { return true; }
+    var jwt = context.Request.Headers.GetValueOrDefault(&quot;Authorization&quot;, &quot;&quot;).Split(' ').Last().AsJwt();
+    var foundry = &quot;https:&quot; + &quot;/&quot; + &quot;/ai.azure.com&quot;;   // written in parts: APIM reads a double slash as a comment
+    return jwt != null &amp;&amp; jwt.Audiences.Any(a => a == foundry);
+  }" />
+  <choose>
+    <!-- the caller's Foundry token -->
+    <when condition="@((bool)context.Variables[&quot;use-foundry&quot;])">
+      <validate-jwt header-name="Authorization" failed-validation-httpcode="401" require-scheme="Bearer"
+          failed-validation-error-message="A Microsoft Entra token for Foundry (https://ai.azure.com) from this tenant is required (Authorization: Bearer); Foundry checks your role on the project."
+          output-token-variable-name="caller-jwt">
+        <openid-config url="https://login.microsoftonline.com/{{gateway-tenant-id}}/v2.0/.well-known/openid-configuration" />
+        <audiences>
+          <audience>https://ai.azure.com</audience>
+        </audiences>
+        <issuers>
+          <issuer>https://sts.windows.net/{{gateway-tenant-id}}/</issuer>
+          <issuer>https://login.microsoftonline.com/{{gateway-tenant-id}}/v2.0</issuer>
+        </issuers>
+      </validate-jwt>
+      <set-variable name="foundry-token" value="@(context.Request.Headers.GetValueOrDefault(&quot;Authorization&quot;, &quot;&quot;))" />
+    </when>
+    <otherwise>
+      <validate-jwt header-name="Authorization" failed-validation-httpcode="401" require-scheme="Bearer"
+          failed-validation-error-message="A Microsoft Entra token for the AI gateway's agent app from this tenant is required (Authorization: Bearer; scope {{agents-app-id}}/.default)."
+          output-token-variable-name="caller-jwt">
+        <openid-config url="https://login.microsoftonline.com/{{gateway-tenant-id}}/v2.0/.well-known/openid-configuration" />
+        <audiences>
+          <audience>{{agents-app-id}}</audience>
+        </audiences>
+        <issuers>
+          <issuer>https://login.microsoftonline.com/{{gateway-tenant-id}}/v2.0</issuer>
+        </issuers>
+      </validate-jwt>
+    </otherwise>
+  </choose>
   <set-variable name="caller-oid" value="@(((Jwt)context.Variables[&quot;caller-jwt&quot;]).Claims.GetValueOrDefault(&quot;oid&quot;, &quot;&quot;))" />
+  <!-- gateway token: the agent's role, its project's role or agents.all. -->
+  <choose>
+    <when condition="@{
+      if ((bool)context.Variables[&quot;use-foundry&quot;]) { return false; }
+      var jwt = (Jwt)context.Variables[&quot;caller-jwt&quot;];
+      var roles = jwt.Claims.ContainsKey(&quot;roles&quot;) ? jwt.Claims[&quot;roles&quot;] : new string[0];
+      var project = context.Variables.GetValueOrDefault&lt;string&gt;(&quot;agent-project&quot;, &quot;&quot;);
+      var agent = context.Variables.GetValueOrDefault&lt;string&gt;(&quot;agent&quot;, &quot;&quot;);
+      var allowed = new[] { &quot;agents.all&quot;, &quot;agent.&quot; + project + &quot;.all&quot;, &quot;agent.&quot; + project + &quot;.&quot; + agent };
+      return project == &quot;&quot; || agent == &quot;&quot; || !roles.Any(r => allowed.Contains(r, StringComparer.OrdinalIgnoreCase));
+    }">
+      <return-response>
+        <set-status code="403" reason="Forbidden" />
+        <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
+        <set-body>@{
+          var project = context.Variables.GetValueOrDefault&lt;string&gt;("agent-project", "");
+          var agent = context.Variables.GetValueOrDefault&lt;string&gt;("agent", "");
+          return new JObject(
+            new JProperty("error", new JObject(
+              new JProperty("code", "AGENT_NOT_ALLOWED"),
+              new JProperty("message", "Your identity holds no role for this agent. Ask its owner for role agent." + project + "." + agent + " (or agent." + project + ".all) on the AI gateway's agent app."),
+              new JProperty("correlationId", context.RequestId.ToString())))).ToString();
+        }</set-body>
+      </return-response>
+    </when>
+  </choose>
   <set-header name="x-ms-user-identity" exists-action="delete" />
   <set-header name="x-ms-user-isolation-key" exists-action="delete" />
 </fragment>

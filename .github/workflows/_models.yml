@@ -16,6 +16,7 @@ on:
 permissions:
   id-token: write
   contents: read
+  issues: write          # onboarding status on the request issue
   pull-requests: read   # decision records: the merged pull request and its approvals
 
 defaults:
@@ -43,6 +44,7 @@ jobs:
       TF_VAR_apim_resource_group: ${{ vars.APIM_RESOURCE_GROUP }}
       TF_VAR_apim_name: ${{ vars.APIM_NAME }}
       TF_VAR_models_product: ${{ vars.MODELS_PRODUCT }}
+      TF_VAR_apim_identity_client_id: ${{ vars.APIM_IDENTITY_CLIENT_ID }}   # empty: APIM's system-assigned identity
       ARM_USE_OIDC: "true"
       ARM_USE_AZUREAD: "true"
       ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
@@ -97,3 +99,5 @@ jobs:
           python scripts/record.py build "$RUNNER_TEMP/records" | tee records.txt
           python scripts/record.py upload "$RUNNER_TEMP/records"
           { echo "### Decision records (${{ inputs.environment }})"; echo; sed 's/^/- /' records.txt; } >> "$GITHUB_STEP_SUMMARY"
+          # Onboarding status on each request issue: deployed for evaluation, or validated (dev tracks the request).
+          if [ "$ENVIRONMENT" = dev ]; then python scripts/onboarding_status.py from-records "$RUNNER_TEMP/records" "$ENVIRONMENT" "$RUN_URL" || echo "::warning::onboarding status not updated"; fi

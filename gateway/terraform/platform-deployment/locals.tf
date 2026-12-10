@@ -28,11 +28,23 @@ locals {
       governance        = try(yamldecode(file("${local.accounts_dir}/${dirname(f)}/governance.yaml")), null)
       governance_inline = try(yamldecode(file("${local.accounts_dir}/${f}")).governance, null) != null
       # APIM resource names allow no dots: gpt-5.4-mini -> gpt-5-4-mini
-      key        = replace(basename(dirname(f)), ".", "-")
-      backend_id = replace("model-${split("/", f)[0]}-${yamldecode(file("${local.accounts_dir}/${f}")).deployment.name}", ".", "-")
+      key = replace(basename(dirname(f)), ".", "-")
+      # A connected model (model.yaml connected: an external OpenAI-compatible endpoint) has no deployment in the
+      # hosting account: its backend is named after the model.
+      backend_id = replace(
+        try(yamldecode(file("${local.accounts_dir}/${f}")).connected, null) != null
+        ? "model-connected-${basename(dirname(f))}"
+        : "model-${split("/", f)[0]}-${try(yamldecode(file("${local.accounts_dir}/${f}")).deployment.name, "")}",
+      ".", "-")
     })
     if contains(keys(local.accounts), split("/", f)[0])
   }
+
+  # Foundry-hosted models (a deployment in the hosting account) and connected models (an external endpoint).
+  foundry_models   = { for n, m in local.models : n => m if try(m.connected, null) == null }
+  connected_models = { for n, m in local.models : n => m if try(m.connected, null) != null }
+  # Connected models whose key is held in Key Vault: one secret named value each, read by APIM's identity.
+  connected_keys = { for n, m in local.connected_models : n => m if try(m.connected.auth.type, "") == "key-vault" }
 
   # Registry entry per model, stored in APIM (named value model-meta-<key>). The model-project-connection stack and
   # every project pipeline read the registry from APIM: it is the single source of truth.
@@ -43,6 +55,7 @@ locals {
       status       = m.status
       purpose      = try(m.purpose, "serving") # judge: scores evaluations; onboarding turns Prompt Shields off for it
       profile      = m.profile                 # model type: chooses the evaluation pack
+      embedding    = try(m.embedding, null)    # embedding models: {dimensions}; null for chat models
       governance   = m.governance              # governance.yaml: tier, AICOE record, AIIA, people impact, sponsor, intake, lifecycle
       lifecycle    = m.governance.lifecycle.state
       format       = m.model.format
@@ -50,24 +63,49 @@ locals {
       version      = m.model.version
       account      = m.account
       region       = local.accounts[m.account].region
-      deployment   = m.deployment.name
-      capacity_tpm = m.deployment.capacity * 1000
-      guardrail    = m.guardrail
-      backend_id   = m.backend_id
-      kill_switch  = "ks-model-${m.key}"
+      deployment   = try(m.deployment.name, null) # null for a connected model
+      capacity_tpm = try(m.connected.capacity, m.deployment.capacity) * 1000
+      # A classic ML model (api score) has no tokens: its capacity is calls per minute, in thousands like TPM
+      # (connected.capacity 1 = 1,000 calls per minute). Projects' calls_per_minute share it.
+      capacity_cpm = m.api == "score" ? try(m.connected.capacity, 0) * 1000 : null
+      guardrail    = try(m.guardrail, "provider's own (connected model); answers checked by Content Safety")
+      # Connected model: where the gateway sends calls and how it authenticates (never the key itself). Projects'
+      # routing tables read provider_model and auth.
+      connected = try({
+        provider       = m.connected.provider
+        endpoint       = m.connected.endpoint
+        provider_model = m.model.name
+        auth           = m.connected.auth.type
+        check_answers  = try(m.connected.check_answers, true)
+      }, null)
+      backend_id  = m.backend_id
+      kill_switch = "ks-model-${m.key}"
       # Model card summary for the Developer Portal: the first paragraph of docs.md after its title.
       summary = substr(trimspace(try(split("\n\n", trimspace(replace(file("${local.accounts_dir}/${m.account}/models/${name}/${m.docs_file}"), "/^#[^\n]*\n/", "")))[0], "")), 0, 400)
     }
   }
 
-  # Developer Portal: catalog of every model on the product page (markdown). APIM limits a product description to
-  # 1,000 characters, so the catalog has one short row per model; each model's full card is in its project model API
-  # docs (the registry summary) and in docs.md.
+  # Developer Portal: the model catalog is the description of the API "Model catalog" (its own page; an API
+  # description has no length limit, a product description 1,000 characters): a table of every model, then each
+  # model's card (its docs.md, headings one level down). The product description stays short and points to it.
+  model_cards = {
+    for name, m in local.models : name =>
+    replace(trimspace(replace(file("${local.accounts_dir}/${m.account}/models/${name}/${m.docs_file}"), "/^#[^\n]*\n/", "")), "/(?m)^#/", "###")
+  }
   catalog = join("\n", concat([
-    "Models served by the AI gateway. Agents use `<connection>/<model>`. To request one, add it to `models.allowed` in your `project.yaml`.",
+    "Models served by the AI gateway. A project reaches them through its own model API (`models/<project>`); its agents use `<connection>/<model>`, where `<connection>` is the project's own connection name (`models.connection` in its `project.yaml`).",
     "",
-    "| Model | Status | Region | TPM |",
-    "|---|---|---|---|",
-    ], [for n, r in local.registry : "| `${n}` | ${r.status} | ${r.region} | ${r.capacity_tpm} |"]
+    "**Request a model:** add it to `models.allowed` in your project's `project.yaml`, with tokens per minute and per day; the platform team approves the pull request. A model that isn't listed here needs approval first: ask the platform team.",
+    "",
+    "| Model | Status | Region | Content safety | Capacity (TPM) | Use in an agent |",
+    "|---|---|---|---|---|---|",
+    ], [for n, r in local.registry : "| **${n}**: ${r.summary} | ${r.status} | ${r.region} | ${r.guardrail} | ${r.capacity_tpm} | `<connection>/${n}` |"],
+    flatten([for n in sort(keys(local.models)) : ["", "## ${n}", "", local.model_cards[n]]])
   ))
+  catalog_api = "model-catalog"
+  product_description = join("\n", [
+    "Models served by the AI gateway, for agents of onboarded projects. Each project reaches them through its own model API (`models/<project>`).",
+    "",
+    "**Every model, with its status, region, content safety, capacity and model card: see the API _Model catalog_ in this product.**",
+  ])
 }

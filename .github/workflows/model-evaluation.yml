@@ -25,6 +25,10 @@ on:
       candidate:
         description: "Candidate model: the pack gateway/model-evals/<candidate>.yaml"
         required: true
+      recheck:
+        description: "Re-check only: evaluate, keep the record and record it in Foundry; no status updates and no validation pull request"
+        type: boolean
+        default: false
   # By itself: after a deploy on main that onboarded a model with an evaluation pack (written by the intake when the
   # request names the model it replaces). Only models that deploy added: a failed candidate isn't re-run on every
   # later deploy (re-run it by hand).
@@ -38,6 +42,7 @@ permissions:
   contents: write        # the validation pull request's branch
   pull-requests: write
   actions: write         # start ci and the plan on that branch
+  issues: write          # onboarding status on the request issue
 
 concurrency:
   group: model-evaluation-${{ inputs.candidate || github.event.workflow_run.head_sha }}
@@ -103,6 +108,8 @@ jobs:
       RECORDS_STORAGE_ACCOUNT: ${{ vars.RECORDS_STORAGE_ACCOUNT }}
       RECORDS_CONTAINER: ${{ vars.RECORDS_CONTAINER }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      EVAL_RECHECK: ${{ inputs.recheck && 'true' || 'false' }}
+      PYTHONUNBUFFERED: "1"   # stream the evaluation's progress to the log as it runs
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
@@ -116,6 +123,7 @@ jobs:
       - name: Evaluate the candidate against the model it would replace
         id: run
         run: |
+          [ "${{ inputs.recheck }}" = "true" ] || python scripts/onboarding_status.py model "${{ matrix.candidate }}" evaluating "against $(python3 -c "import yaml;print(yaml.safe_load(open('$PACK')).get('baseline') or 'fixed thresholds')" 2>/dev/null)" "$RUN_URL" || echo "::warning::onboarding status not updated"
           [ -f "$PACK" ] || { echo "::error::No evaluation pack $PACK"; exit 1; }
           rc=0; python scripts/model_eval.py run "$PACK" "$RUNNER_TEMP/evaluation.json" || rc=$?
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
@@ -134,7 +142,12 @@ jobs:
         run: |
           echo "::error::The evaluation failed (see the summary). The candidate stays onboarded; no validation is proposed. The result is kept as evidence."
           exit 1
+      - name: Tell the request that the evaluation failed
+        if: failure() && inputs.recheck != true
+        run: |
+          python scripts/onboarding_status.py model "${{ matrix.candidate }}" failed "see the run summary for the scores${{ steps.record.outputs.blob && format('; evidence records/{0}', steps.record.outputs.blob) || '' }}" "$RUN_URL" || true
       - name: Propose validation (pull request for model risk)
+        if: inputs.recheck != true
         run: |
           model=${{ matrix.candidate }}
           branch="validate/$model-run${{ github.run_id }}"
@@ -147,7 +160,12 @@ jobs:
           git commit -q --author "${{ matrix.requester }} <${{ matrix.requester_id }}+${{ matrix.requester }}@users.noreply.github.com>" \
             -m "Validate model $model (evaluation run ${{ github.run_id }})" -m "Evidence: records/${{ steps.record.outputs.blob }}"
           git push -q -u origin "$branch"
-          url=$(gh pr create --base main --head "$branch" --title "Validate model $model: platform evaluation passed" --body-file pr.md)
+          # By hand on a branch under test, the pull request targets that branch; otherwise main.
+          # The pull request targets the branch the model was deployed from (main, or the branch under test).
+          base="${{ github.event.workflow_run.head_branch || github.ref_name }}"
+          url=$(gh pr create --base "$base" --head "$branch" --title "Validate model $model: platform evaluation passed" --body-file pr.md)
           gh workflow run ci.yml --ref "$branch"
+          gh workflow run model-judge-change.yml --ref "$branch" -f base="${base:-main}" || echo "::warning::model-judge-change not started (it can be started by hand only once it is on main)"
           gh workflow run model-platform-deployment.yml --ref "$branch" -f plan_only=true
           echo "Validation pull request: $url" >> "$GITHUB_STEP_SUMMARY"
+          python scripts/onboarding_status.py model "$model" evidence "the evaluation passed: approve or reject the evidence pull request" "$url" || echo "::warning::onboarding status not updated"

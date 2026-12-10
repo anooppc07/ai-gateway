@@ -8,7 +8,22 @@
          model-tpm        the project's tokens per minute for this model (int)
          model-tpd        the project's tokens per day for this model (long)
          model-backend    APIM backend of the model's hosting Foundry account
-         model-deployment deployment name in the hosting account -->
+         model-deployment deployment name in the hosting account
+         model-api        the model's gateway API: "openai" (chat, the default), "embeddings" or "score" (classic ML)
+         model-cpm        score models: the project's calls per minute for this model (int)
+         (score models' calls per day: quota-by-key in the project's policy, which takes a fixed number only) -->
+
+  <!-- The operation the caller asked for, from the URL: .../embeddings, .../score (classic ML) or .../chat/completions. -->
+  <set-variable name="model-operation" value="@{
+    var path = context.Request.Url.Path.TrimEnd('/');
+    return path.EndsWith(&quot;/embeddings&quot;, StringComparison.OrdinalIgnoreCase) ? &quot;embeddings&quot;
+         : path.EndsWith(&quot;/score&quot;, StringComparison.OrdinalIgnoreCase) ? &quot;score&quot; : &quot;chat/completions&quot;;
+  }" />
+  <!-- The operation each model type takes: chat models chat/completions, embedding models embeddings, score models score. -->
+  <set-variable name="model-expected-operation" value="@{
+    var api = context.Variables.GetValueOrDefault&lt;string&gt;(&quot;model-api&quot;, &quot;openai&quot;);
+    return api == &quot;embeddings&quot; ? &quot;embeddings&quot; : api == &quot;score&quot; ? &quot;score&quot; : &quot;chat/completions&quot;;
+  }" />
 
   <!-- Global kill switch: named value ks-gateway-all. Anything other than "active" stops every agent and model API
        on this gateway at once (fails closed). Created by gateway-policy-deployment; after that only operators change it. -->
@@ -40,6 +55,17 @@
     </when>
   </choose>
 
+  <!-- The operation must match the model's type. -->
+  <choose>
+    <when condition="@(context.Variables.ContainsKey(&quot;model-backend&quot;) &amp;&amp; context.Variables.GetValueOrDefault&lt;string&gt;(&quot;model-operation&quot;) != context.Variables.GetValueOrDefault&lt;string&gt;(&quot;model-expected-operation&quot;))">
+      <return-response>
+        <set-status code="400" reason="Bad Request" />
+        <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
+        <set-body>@("{\"error\":{\"code\":\"OPERATION_NOT_SUPPORTED\",\"message\":\"Model " + context.Variables.GetValueOrDefault&lt;string&gt;("model", "") + " is " + (context.Variables.GetValueOrDefault&lt;string&gt;("model-api", "openai") == "embeddings" ? "an embedding model: call /embeddings" : context.Variables.GetValueOrDefault&lt;string&gt;("model-api", "openai") == "score" ? "a classic ML model: call /score" : "a chat model: call /chat/completions") + ".\"}}")</set-body>
+      </return-response>
+    </when>
+  </choose>
+
   <!-- Model kill switch: anything other than "active" blocks the model for every project (fails closed).
        "retired" is set from Git by the model platform deployment when a model's lifecycle is retired: 410, for good. -->
   <choose>
@@ -60,26 +86,47 @@
     </when>
   </choose>
 
-  <!-- The project's token limit and daily quota for this model. -->
-  <llm-token-limit counter-key="@(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;project&quot;, &quot;&quot;) + &quot;|&quot; + context.Variables.GetValueOrDefault&lt;string&gt;(&quot;model&quot;, &quot;&quot;))"
-      tokens-per-minute="@(context.Variables.GetValueOrDefault&lt;int&gt;(&quot;model-tpm&quot;, 0))"
-      token-quota="@(context.Variables.GetValueOrDefault&lt;long&gt;(&quot;model-tpd&quot;, 0L))" token-quota-period="Daily"
-      estimate-prompt-tokens="false" remaining-tokens-header-name="x-ratelimit-remaining-tokens"
-      remaining-quota-tokens-header-name="x-ratelimit-remaining-quota-tokens" tokens-consumed-header-name="x-tokens-consumed" />
+  <choose>
+    <!-- A classic ML model (score): no tokens. The project's calls per minute for this model. -->
+    <when condition="@(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;model-api&quot;, &quot;&quot;) == &quot;score&quot;)">
+      <rate-limit-by-key calls="@(context.Variables.GetValueOrDefault&lt;int&gt;(&quot;model-cpm&quot;, 0))" renewal-period="60"
+          counter-key="@(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;project&quot;, &quot;&quot;) + &quot;|&quot; + context.Variables.GetValueOrDefault&lt;string&gt;(&quot;model&quot;, &quot;&quot;))"
+          remaining-calls-header-name="x-ratelimit-remaining-calls" />
+      <!-- The daily call quota is in the project's policy (quota-by-key takes a fixed number only). -->
+    </when>
+    <otherwise>
+      <!-- The project's token limit and daily quota for this model. -->
+      <llm-token-limit counter-key="@(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;project&quot;, &quot;&quot;) + &quot;|&quot; + context.Variables.GetValueOrDefault&lt;string&gt;(&quot;model&quot;, &quot;&quot;))"
+          tokens-per-minute="@(context.Variables.GetValueOrDefault&lt;int&gt;(&quot;model-tpm&quot;, 0))"
+          token-quota="@(context.Variables.GetValueOrDefault&lt;long&gt;(&quot;model-tpd&quot;, 0L))" token-quota-period="Daily"
+          estimate-prompt-tokens="false" remaining-tokens-header-name="x-ratelimit-remaining-tokens"
+          remaining-quota-tokens-header-name="x-ratelimit-remaining-quota-tokens" tokens-consumed-header-name="x-tokens-consumed" />
 
-  <!-- Token metrics (prompt, completion, total) per project and model, to the gateway's Application Insights
-       (gateway.app_insights; custom metrics on in the gateway diagnostic). Counts come from the response's usage;
-       Foundry streams with include_usage, so streamed calls are counted too. -->
-  <llm-emit-token-metric namespace="ai-gateway">
-    <dimension name="Project" value="@(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;project&quot;, &quot;&quot;))" />
-    <dimension name="Model" value="@(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;model&quot;, &quot;&quot;))" />
-    <dimension name="Hop" value="model" />
-  </llm-emit-token-metric>
+      <!-- Token metrics (prompt, completion, total) per project and model, to the gateway's Application Insights
+           (gateway.app_insights; custom metrics on in the gateway diagnostic). Counts come from the response's usage;
+           Foundry streams with include_usage, so streamed calls are counted too. -->
+      <llm-emit-token-metric namespace="ai-gateway">
+        <dimension name="Project" value="@(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;project&quot;, &quot;&quot;))" />
+        <dimension name="Model" value="@(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;model&quot;, &quot;&quot;))" />
+        <dimension name="Hop" value="model" />
+      </llm-emit-token-metric>
+    </otherwise>
+  </choose>
 
-  <!-- The model's deployment in its hosting Foundry account. -->
+  <!-- The backend and APIM's own identity in place of the project's token: named value apim-identity-client-id is
+       "systemAssigned" (APIM's system-assigned identity) or a user-assigned identity's client ID. -->
   <set-backend-service backend-id="@(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;model-backend&quot;))" />
-  <rewrite-uri template="@(&quot;/deployments/&quot; + context.Variables.GetValueOrDefault&lt;string&gt;(&quot;model-deployment&quot;) + &quot;/chat/completions&quot;)" copy-unmatched-params="true" />
-
-  <!-- Replace the project's token with APIM's own identity for the hosting account. -->
-  <authentication-managed-identity resource="https://cognitiveservices.azure.com" />
+  <choose>
+    <!-- A classic ML model on its team's Azure ML endpoint (connected): POST /score, with a Microsoft Entra token for
+         Azure ML. APIM's identity holds the scorer role on that endpoint only. -->
+    <when condition="@(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;model-api&quot;, &quot;&quot;) == &quot;score&quot;)">
+      <rewrite-uri template="/score" copy-unmatched-params="false" />
+      <authentication-managed-identity resource="https://ml.azure.com" client-id="{{apim-identity-client-id}}" />
+    </when>
+    <!-- A model deployment in its hosting Foundry account. -->
+    <otherwise>
+      <rewrite-uri template="@(&quot;/deployments/&quot; + context.Variables.GetValueOrDefault&lt;string&gt;(&quot;model-deployment&quot;) + &quot;/&quot; + context.Variables.GetValueOrDefault&lt;string&gt;(&quot;model-operation&quot;))" copy-unmatched-params="true" />
+      <authentication-managed-identity resource="https://cognitiveservices.azure.com" client-id="{{apim-identity-client-id}}" />
+    </otherwise>
+  </choose>
 </fragment>

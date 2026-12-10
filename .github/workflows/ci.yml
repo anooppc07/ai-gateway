@@ -28,7 +28,7 @@ jobs:
       - name: Terraform format, validate and plan tests (mocked Azure)
         run: |
           for stack in gateway/terraform/gateway-policies gateway/terraform/platform-deployment; do
-            terraform -chdir=$stack fmt -check -recursive
+            terraform -chdir=$stack fmt -check -diff -recursive
             terraform -chdir=$stack init -backend=false -input=false >/dev/null
             terraform -chdir=$stack validate
             terraform -chdir=$stack test

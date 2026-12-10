@@ -1,0 +1,24 @@
+# Onboarded from intake issue #61. Owned by the AI platform (CODEOWNERS); the governance record is
+# governance.yaml, owned by model risk.
+name: income-clf-v1
+api: score
+status: active
+purpose: serving
+profile: classification
+owner: anooppc07
+model:
+  format: MLflow
+  name: azureml:income-classifier:1
+  version: '1'
+source: project-trained
+docs_file: docs.md
+tests_file: tests.yaml
+connected:
+  provider: azureml
+  endpoint: https://income-clf-v1-8xz29.eastus2.inference.ml.azure.com/score
+  auth:
+    type: managed-identity
+  capacity: 1
+  check_answers: false
+  resource_id: /subscriptions/3471ad5a-d8a8-4a80-b30b-668798733c14/resourceGroups/rg-ai-gateway-sandbox/providers/Microsoft.MachineLearningServices/workspaces/mlw-sbx-team-8xz29/onlineEndpoints/income-clf-v1-8xz29
+  served_model: azureml:income-classifier:1

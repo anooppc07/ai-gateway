@@ -4,6 +4,7 @@
 variables {
   environment                   = "dev"
   tenant_id                     = "fcf67057-50c9-4ad4-98f3-ffca64add9e9"
+  agents_app_id                 = "11111111-2222-3333-4444-555555555555"
   apim_subscription_id          = "00000000-0000-0000-0000-000000000000"
   apim_resource_group           = "rg"
   apim_name                     = "apim"
@@ -92,9 +93,24 @@ run "deploys_shared_policy_fragments" {
   }
 
   assert {
-    condition     = strcontains(azurerm_api_management_policy_fragment.shared["agent-caller"].value, "<validate-jwt") && strcontains(azurerm_api_management_policy_fragment.shared["agent-caller"].value, "<audience>https://ai.azure.com</audience>") && strcontains(azurerm_api_management_policy_fragment.shared["agent-caller"].value, "<set-header name=\"x-ms-user-identity\" exists-action=\"delete\" />")
-    error_message = "agent-caller should validate the caller's Foundry token and drop caller-supplied identity headers."
+    condition = alltrue([for x in ["<validate-jwt", "<audience>{{agents-app-id}}</audience>", "<audience>https://ai.azure.com</audience>", "access-gateway", "access-foundry", "use-foundry", "AsJwt()", "agents.all", "AGENT_NOT_ALLOWED", "foundry-token", "<set-header name=\"x-ms-user-identity\" exists-action=\"delete\" />"] :
+    strcontains(azurerm_api_management_policy_fragment.shared["agent-caller"].value, x)])
+    error_message = "agent-caller should accept the tokens the agent's access list allows (one, in Authorization): agent app token with the role (gateway) or the caller's Foundry token (foundry); and drop caller-supplied identity headers."
   }
+  assert {
+    condition     = strcontains(azurerm_api_management_policy_fragment.shared["project-inbound"].value, "foundry-token") && strcontains(azurerm_api_management_policy_fragment.shared["project-inbound"].value, "<authentication-managed-identity resource=\"https://ai.azure.com\" client-id=\"{{apim-identity-client-id}}\" />")
+    error_message = "project-inbound should send the caller's Foundry token when agent-caller forwards one, else APIM's managed identity."
+  }
+  assert {
+    condition     = azurerm_api_management_named_value.agents_app_id.name == "agents-app-id" && azurerm_api_management_named_value.agents_app_id.value == "11111111-2222-3333-4444-555555555555"
+    error_message = "agents-app-id should be the environment's agent app (AGENTS_APP_ID)."
+  }
+  assert {
+    condition = alltrue([for id in ["agent-guardrails", "project-inbound"] :
+    strcontains(azurerm_api_management_policy_fragment.shared[id].value, "caller-oid") && !strcontains(azurerm_api_management_policy_fragment.shared[id].value, "context.Subscription")])
+    error_message = "Agent limits should count per caller (token object ID), not per subscription key."
+  }
+
 
   assert {
     condition     = strcontains(azurerm_api_management_policy_fragment.shared["model-content-safety"].value, "LastOrDefault(m => (string)m[\"role\"] == \"user\")") && strcontains(azurerm_api_management_policy_fragment.shared["model-content-safety"].value, "<set-body>@((string)context.Variables[\"cs-original-body\"])</set-body>")
@@ -102,8 +118,8 @@ run "deploys_shared_policy_fragments" {
   }
 
   assert {
-    condition     = strcontains(azurerm_api_management_policy_fragment.shared["tool-caller"].value, "<audience>https://cognitiveservices.azure.com</audience>") && strcontains(azurerm_api_management_policy_fragment.shared["tool-caller"].value, "tool-callers") && strcontains(azurerm_api_management_policy_fragment.shared["tool-caller"].value, "<set-header name=\"Authorization\" exists-action=\"delete\" />")
-    error_message = "tool-caller should accept only the projects the tool is shared with and never pass their token to the tool."
+    condition     = strcontains(azurerm_api_management_policy_fragment.shared["tool-caller"].value, "<audience>{{agents-app-id}}</audience>") && strcontains(azurerm_api_management_policy_fragment.shared["tool-caller"].value, "&quot;tool.&quot; + project + &quot;.&quot; + tool") && strcontains(azurerm_api_management_policy_fragment.shared["tool-caller"].value, "@(&quot;{{agents-app-id}}&quot; == &quot;not-configured&quot;)") && strcontains(azurerm_api_management_policy_fragment.shared["tool-caller"].value, "<set-header name=\"Authorization\" exists-action=\"delete\" />")
+    error_message = "tool-caller should accept an agent identity holding the tool role (token for the agent app), the calling project's identity only while no agent app is configured, and never pass its token to the tool."
   }
 
   assert {
@@ -157,4 +173,73 @@ run "gateway_telemetry_when_configured" {
     condition     = azapi_resource.diagnostic[0].body.properties.frontend.request.body.bytes == 0 && azapi_resource.diagnostic[0].body.properties.backend.response.body.bytes == 0
     error_message = "Gateway telemetry must not log prompts or answers (bodies)."
   }
+}
+
+run "apim_identity_system_assigned_by_default" {
+  command = plan
+
+  assert {
+    condition     = azurerm_api_management_named_value.apim_identity.value == "systemAssigned"
+    error_message = "Without APIM_IDENTITY_CLIENT_ID, APIM should use its system-assigned identity (named value 'systemAssigned', which APIM accepts as client-id)."
+  }
+  assert {
+    condition     = azapi_resource.content_safety_backend.body.properties.credentials.managedIdentity.clientId == null
+    error_message = "Without APIM_IDENTITY_CLIENT_ID, the content-safety backend should use the system-assigned identity (clientId null, set explicitly)."
+  }
+  assert {
+    condition = alltrue([for f in ["model-api-route", "project-inbound"] :
+      strcontains(azurerm_api_management_policy_fragment.shared[f].value, "client-id=\"{{apim-identity-client-id}}\"") &&
+    length(regexall("<authentication-managed-identity [^>]*/>", azurerm_api_management_policy_fragment.shared[f].value)) == length(regexall("<authentication-managed-identity [^>]*client-id=\"\\{\\{apim-identity-client-id\\}\\}\"[^>]*/>", azurerm_api_management_policy_fragment.shared[f].value))])
+    error_message = "model-api-route and project-inbound should always take APIM's identity from the named value apim-identity-client-id."
+  }
+}
+
+run "apim_identity_user_assigned" {
+  command = plan
+
+  variables {
+    apim_identity_client_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+  }
+
+  assert {
+    condition     = azurerm_api_management_named_value.apim_identity.value == "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    error_message = "The named value should hold the user-assigned identity's client ID."
+  }
+  assert {
+    condition     = azapi_resource.content_safety_backend.body.properties.credentials.managedIdentity.clientId == "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    error_message = "The content-safety backend should use the user-assigned identity."
+  }
+}
+
+run "apim_identity_must_be_a_client_id" {
+  command = plan
+
+  variables {
+    apim_identity_client_id = "id-apim-gateway"
+  }
+
+  expect_failures = [var.apim_identity_client_id]
+}
+
+run "no_agent_app_yet" {
+  command = plan
+
+  variables {
+    agents_app_id = "" # GitHub variable AGENTS_APP_ID not set: the environment has no agent app yet
+  }
+
+  assert {
+    condition     = azurerm_api_management_named_value.agents_app_id.value == "not-configured"
+    error_message = "Without an agent app, agents-app-id is not-configured: agents take Foundry tokens only, tools the calling project's identity."
+  }
+}
+
+run "agent_app_id_must_be_a_client_id" {
+  command = plan
+
+  variables {
+    agents_app_id = "ai-gateway-agents"
+  }
+
+  expect_failures = [var.agents_app_id]
 }
