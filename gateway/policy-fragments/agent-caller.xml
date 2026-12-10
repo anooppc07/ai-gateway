@@ -17,8 +17,12 @@
        in variable foundry-token (project-inbound sends it instead of APIM's identity; agent-route then sends no
        x-ms-user-identity). Callers can't set their own identity or isolation key: those headers are removed here.
        Reads agent-access, agent-project and agent, set by the project repository's templates/agent-operation-policy.xml. -->
-  <set-variable name="access-foundry" value="@((context.Variables.GetValueOrDefault&lt;string&gt;(&quot;agent-access&quot;, &quot;&quot;) ?? &quot;&quot;).ToLowerInvariant().Split(',').Any(x => x.Trim() == &quot;foundry&quot;))" />
-  <set-variable name="access-gateway" value="@((context.Variables.GetValueOrDefault&lt;string&gt;(&quot;agent-access&quot;, &quot;&quot;) ?? &quot;&quot;).ToLowerInvariant().Split(',').Any(x => x.Trim() == &quot;gateway&quot;) || !(bool)context.Variables[&quot;access-foundry&quot;])" />
+  <!-- No agent app in this environment yet (named value agents-app-id "not-configured"): no token can be issued for
+       it, so every agent takes the caller's Foundry token, as before the agent app (and as agents published before
+       agent-access existed expect). Once the agent app is set, the access list decides. -->
+  <set-variable name="no-agent-app" value="@(&quot;{{agents-app-id}}&quot; == &quot;not-configured&quot;)" />
+  <set-variable name="access-foundry" value="@((bool)context.Variables[&quot;no-agent-app&quot;] || (context.Variables.GetValueOrDefault&lt;string&gt;(&quot;agent-access&quot;, &quot;&quot;) ?? &quot;&quot;).ToLowerInvariant().Split(',').Any(x => x.Trim() == &quot;foundry&quot;))" />
+  <set-variable name="access-gateway" value="@(!(bool)context.Variables[&quot;no-agent-app&quot;] &amp;&amp; ((context.Variables.GetValueOrDefault&lt;string&gt;(&quot;agent-access&quot;, &quot;&quot;) ?? &quot;&quot;).ToLowerInvariant().Split(',').Any(x => x.Trim() == &quot;gateway&quot;) || !(bool)context.Variables[&quot;access-foundry&quot;]))" />
   <!-- A Foundry token when the agent accepts one and either it accepts nothing else or the token is for Foundry
        (audience read without validation here, only to pick the check; validate-jwt below verifies it). -->
   <set-variable name="use-foundry" value="@{
