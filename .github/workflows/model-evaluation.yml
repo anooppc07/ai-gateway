@@ -35,7 +35,7 @@ on:
   workflow_run:
     workflows: [model-platform-deployment]
     types: [completed]
-    branches: [main, feature/llmops-integration]   # integration: the branch under test (remove before merging to main)
+    branches: [main]
 
 permissions:
   id-token: write

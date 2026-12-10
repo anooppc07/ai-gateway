@@ -13,7 +13,7 @@ name: model-platform-deployment
 
 on:
   push:
-    branches: [main, feature/llmops-integration]   # integration: the branch under test, dev only (remove before merging to main)
+    branches: [main]
     tags: ["v*"]
     paths: ["gateway/foundry-accounts/**", "gateway/terraform/platform-deployment/**"]
   pull_request:

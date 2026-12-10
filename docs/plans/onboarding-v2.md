@@ -1,7 +1,7 @@
 # Model onboarding v2: from validated to adopted
 
-Status: plan, on branch `feature/onboarding-v2` (cut from `feature/llmops-integration` at 922f9e4).
-Nothing here touches `main` or `feature/llmops-integration` until it's tested; the current flow keeps working.
+Status: phase 1 (intake fields) done and going to `main` with the integration work, for a dry run on `main` (one
+embedding and one chat model onboarded end to end). Phases 3 onward start on `feature/onboarding-v2` after it.
 
 ## Why
 

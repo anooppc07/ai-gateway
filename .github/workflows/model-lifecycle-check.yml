@@ -10,13 +10,9 @@ name: model-lifecycle-check
 on:
   schedule:
     - cron: "17 3 * * *"
-  # A change to the check, or to the models, on a pull request (report only) or on the integration branch under test
-  # (a new workflow can't be started by hand until it is on main).
+  # A change to the check on a pull request: report only.
   pull_request:
     paths: ["scripts/lifecycle_check.py", "gateway/lifecycle.yaml", ".github/workflows/model-lifecycle-check.yml"]
-  push:
-    branches: [feature/llmops-integration]
-    paths: ["gateway/lifecycle.yaml", "gateway/foundry-accounts/**", "scripts/lifecycle_check.py"]
   workflow_dispatch:
     inputs:
       list_available:

@@ -40,7 +40,7 @@ training:
   lineage: Azure ML workspace mlw-sbx-team-8xz29, model income-classifier version
     1 (MLflow, trained by gateway/test-setup/classic-ml/train.py on UCI Adult)
   evaluation_record: null
-  model_card: https://github.com/anooppc07/ai-gateway/blob/feature/llmops-integration/gateway/test-setup/classic-ml/train.py
+  model_card: https://github.com/anooppc07/ai-gateway/blob/main/gateway/test-setup/classic-ml/train.py
   dataset:
     uri: https://stholdout8xz29.blob.core.windows.net/holdout/adult/v1/test.csv
     version: v1
