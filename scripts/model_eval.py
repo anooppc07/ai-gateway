@@ -229,7 +229,10 @@ def baseline_label(pack):
 def evaluation(oai, pack):
     """One Foundry evaluation per candidate, pack version and judge, so baseline and candidate runs sit side by side."""
     tc = criteria(pack)
-    key = hashlib.sha256(json.dumps([tc, ITEM_SCHEMA, "model-target"], sort_keys=True).encode()).hexdigest()[:12]
+    # The key names the candidate, baseline and pack version too: without them every chat evaluation with the same
+    # evaluators landed in the first one created (named after another model).
+    key = hashlib.sha256(json.dumps([tc, ITEM_SCHEMA, "model-target", pack["candidate"], baseline_label(pack),
+                                     str(pack["pack_version"])], sort_keys=True).encode()).hexdigest()[:12]
     for e in oai.evals.list(limit=100):
         if (e.metadata or {}).get("model_eval_key") == key:
             return e
