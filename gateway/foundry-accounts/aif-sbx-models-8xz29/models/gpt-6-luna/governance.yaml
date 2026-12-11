@@ -8,7 +8,27 @@ sponsor: Digital Banking
 intake_issue: 82
 requested_by: anooppc07
 lifecycle:
-  state: onboarded
+  state: validated
+  replaces: gpt-5.4-nano
+  evaluation:
+    verdict: pass
+    pack: gateway/model-evals/gpt-6-luna.yaml v1
+    baseline: gpt-5.4-nano
+    baseline_role: replaced
+    baseline_version: '2026-03-17'
+    dataset_sha256: f41ea15b03bca679243446015147279ddcef61fca74953e4488c070bac8ed354
+    queries: 15
+    judge: gpt-5.1
+    judge_version: '2025-11-13'
+    run: https://github.com/anooppc07/ai-gateway/actions/runs/48706765894
+    record: dev/evaluations/gpt-6-luna/20261211T033811Z-run48706765894.json
+    at: '2026-12-11T03:38:11+00:00'
+  rollback_target: gpt-5.4-nano
+  monitoring:
+    baseline_record: dev/evaluations/gpt-6-luna/20261211T033811Z-run48706765894.json
+    pack: gateway/model-evals/gpt-6-luna.yaml v1
+    recheck: scheduled re-evaluation with the same pack, compared with baseline_record;
+      a drop beyond the pack's margin opens an issue
 requesting_projects:
 - models-demo
 replaces: gpt-5.4-nano
