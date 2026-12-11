@@ -1247,7 +1247,10 @@ def propose(path, record_file, blob):
     with open(gfile, "w", encoding="utf-8") as fh:
         fh.write(header + yaml.safe_dump(gov, sort_keys=False))
     gov_doc = governance(pack["candidate"])
-    reports = (foundry_lines(rec["foundry"]).strip() if rec["foundry"].get("runs") else
+    # Classic ML records each Foundry run in detail (a dict per run); chat and embedding records keep only the run IDs
+    # and the report links.
+    detailed = any(isinstance(r, dict) for r in (rec["foundry"].get("runs") or {}).values())
+    reports = (foundry_lines(rec["foundry"]).strip() if detailed else
                " · ".join(f"[{r} report in Foundry]({u})" for r, u in (rec["foundry"].get("reports") or {}).items() if u))
     if base:
         intro = (f"The platform evaluation of **{pack['candidate']}** passed against **{base}**, the model it would "
