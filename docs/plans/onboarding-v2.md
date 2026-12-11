@@ -28,6 +28,7 @@ their own repositories, no platform write access to them) the platform must publ
 | G12 | Feedback | Project evaluation results don't come back; no view of who tested and adopted a candidate |
 | G13 | Release | `agent-dev-release` has no required reviewer |
 | G14 | Scale | Draft PRs in project repos assume the platform can write there; with separate repos it can't |
+| G15 | Intake | One request form shows every field, about 15 marked "(… only)"; GitHub issue forms can't show or hide fields by an earlier answer (and `required` is enforced only in public repos) |
 
 ## Target flow
 
@@ -51,7 +52,7 @@ their own repositories, no platform write access to them) the platform must publ
 |---|---|---|---|---|
 | 1 | ai-gateway | Intake form: requesting projects, "new / replaces" choice, duplicate check on the provider model, open-request check; recorded in governance.yaml and the PR summary | G1, G2, G4, G5 | None: old requests without the new fields still pass |
 | 2 | both | Project directory on the platform side: use-case onboarding publishes each project's contacts (owner, sponsor, notification address) and allowed models to the gateway (APIM named value), so the platform can target without reading project repos | G14 (prereq for 3–5) | Additive |
-| 3 | ai-gateway | "Model validated" event from the deployment: developer portal page per model; email or Teams notice to requesting projects and users of the replaced model; `model-adoption` started on the event (daily run kept as a safety net) | G6, G7, G8, G9 | Additive |
+| 3 | ai-gateway | "Model validated" event from the deployment: developer portal page per model; email or Teams notice to requesting projects and users of the replaced model; `model-adoption` started on the event (daily run kept as a safety net). Request form split into one template per model source (Foundry catalog, connected endpoint, trained or fine-tuned), each with only its own fields; `intake.py` takes the source from the template; same `model-onboarding` label, so the workflows don't change | G6, G7, G8, G9, G15 | Additive; old-form requests still pass |
 | 4 | ai-gateway, agent-deployment | Adoption request form: evaluation-only access automatically; evaluation result attached; production quota on approval. Draft PRs stay for projects that live in agent-deployment | G11, G14 | Replaces the draft-PR-only path for external repos |
 | 5 | both | Adoption status per project from gateway telemetry; dashboard panel; retirement gated on adopted or declined | G12 | Additive |
 | 6 | both | Reminders and escalation on "evaluate by"; evaluating access expiry; required reviewer on `agent-dev-release` | G10, G13 | Settings plus additive |
