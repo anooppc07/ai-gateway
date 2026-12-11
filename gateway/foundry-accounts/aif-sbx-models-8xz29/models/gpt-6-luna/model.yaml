@@ -1,0 +1,22 @@
+# Onboarded from intake issue #82. Owned by the AI platform (CODEOWNERS); the governance record is
+# governance.yaml, owned by model risk.
+name: gpt-6-luna
+api: openai
+status: active
+purpose: serving
+profile: general-purpose
+owner: anooppc07
+model:
+  format: OpenAI
+  name: gpt-6-luna
+  version: '2026-09-22'
+deployment:
+  name: gpt-6-luna
+  sku: GlobalStandard
+  capacity: 20
+  version_upgrade: NoAutoUpgrade
+  existing: false
+source: platform
+guardrail: Microsoft.DefaultV2
+docs_file: docs.md
+tests_file: tests.yaml

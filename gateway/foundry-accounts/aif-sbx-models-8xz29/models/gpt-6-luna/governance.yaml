@@ -1,0 +1,15 @@
+# Governance record of gpt-6-luna, from intake request #82. Owned by model risk (CODEOWNERS): changed
+# only by a reviewed pull request. The requester can't approve it (check separation-of-duties).
+tier: 3
+tier_record: TR-2026-001
+aiia: AIIA-2026-001
+affects_people: false
+sponsor: Digital Banking
+intake_issue: 82
+requested_by: anooppc07
+lifecycle:
+  state: onboarded
+requesting_projects:
+- models-demo
+replaces: gpt-5.4-nano
+source: platform
