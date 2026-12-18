@@ -1,0 +1,5 @@
+# models-demo's own deployment of gpt-5-mini (request #89). The AI platform approves the capacity in the pull request.
+name: gpt-5-mini-models-demo
+project: models-demo
+sku: GlobalStandard
+capacity: 10
