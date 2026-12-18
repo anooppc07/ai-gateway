@@ -1,14 +1,15 @@
-"""Dedicated capacity request: the model onboarding request form with "What do you need?" = dedicated capacity of a
-model already on the platform -> a deployment file and its pull request.
+"""A repeat request for a model already on the platform: the requesting project gets its own deployment of it.
 
-  deployment_request.py check              reads the request (ISSUE_BODY); prints JSON: complete, errors, model, name,
-                                           project, folder, file
-  deployment_request.py render <out.yaml>  writes the deployment file (models/<model>/deployments/<name>.yaml)
+  deployment_request.py kind               prints "deployment" when the request (ISSUE_BODY) names a model already on
+                                           the platform, else "model" (a new model: the model intake)
+  deployment_request.py check              prints JSON: complete, errors, model, name, project, folder, file
+  deployment_request.py render <out.yaml>  writes models/<model>/deployments/<name>.yaml
   deployment_request.py summary            prints the pull request description for the AI platform
 
-A dedicated deployment is the same model and version as the model's shared deployment, so it inherits the model's
-validation: the request is refused unless the model is validated. The AI platform approves the capacity in the pull
-request; Terraform repeats every check (gateway/terraform/platform-deployment).
+The request is the ordinary model onboarding request. When its model is already on the platform, the requesting
+project gets a deployment of the same model and version with its own capacity (a dedicated deployment): it inherits
+the model's validation, so there's no evaluation of its own; the AI platform approves the capacity in the pull
+request. Name: <model>-<project>; deployment type: the model's own. Terraform repeats every check.
 """
 import glob
 import json
@@ -20,16 +21,12 @@ import yaml
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ACCOUNTS = os.path.join(ROOT, "gateway", "foundry-accounts")
-# The onboarding form's fields that a dedicated capacity request uses (the "new model only" fields stay empty).
+# The onboarding form's fields this path uses.
 LABELS = {
-    "What do you need?": "request_type", "Model name": "model", "Requesting project(s)": "project",
-    "Dedicated deployment name (dedicated capacity only)": "name", "Deployment type (dedicated capacity only)": "sku",
+    "Model name": "model", "Model version": "version", "Requesting project(s)": "project",
     "Capacity requested (thousand tokens per minute)": "capacity", "Business use case": "reason",
 }
-DEDICATED = "Dedicated capacity of a model already on the platform"
-REQUIRED = [k for k in LABELS.values() if k != "request_type"]
 PLACEHOLDERS = {"_No response_", "None"}
-SKUS = ["GlobalStandard", "DataZoneStandard", "Standard"]
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,62}$")
 PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 
@@ -49,13 +46,17 @@ def parse(body):
 
 
 def model_folder(model):
-    found = glob.glob(os.path.join(ACCOUNTS, "*", "models", model))
+    found = glob.glob(os.path.join(ACCOUNTS, "*", "models", model)) if model else []
     return found[0] if len(found) == 1 else None
 
 
 def load(path):
     with open(path, encoding="utf-8") as fh:
         return yaml.safe_load(fh) or {}
+
+
+def kind(fields):
+    return "deployment" if model_folder(fields.get("model", "").lower()) else "model"
 
 
 def taken_names(account):
@@ -72,44 +73,51 @@ def taken_names(account):
 
 def check(fields):
     errors = []
-    label = {v: k for k, v in LABELS.items()}
-    for k in REQUIRED:
-        if not fields.get(k):
-            errors.append(f"**{label[k]}** is empty.")
-    if fields.get("request_type") != DEDICATED:
-        errors.append("**What do you need?** isn't \"Dedicated capacity of a model already on the platform\".")
     model = fields.get("model", "").lower()
-    name = fields.get("name", "").lower()
-    project = fields.get("project", "").lower()
-    if "," in project or " " in project.strip():
-        errors.append("**Requesting project(s)**: dedicated capacity belongs to one project; name only that one.")
-    folder = model_folder(model) if model else None
-    if model and not folder:
-        errors.append(f"**Model name** `{model}` isn't on the platform. Ask for it first as a new model (same form, \"New model on the platform\").")
-    elif folder:
+    project = fields.get("project", "").lower().strip()
+    folder = model_folder(model)
+    name = f"{model}-{project}" if model and PROJECT_RE.match(project) else ""
+    sku = ""
+    if not folder:
+        errors.append(f"`{model}` isn't on the platform: this is a new model request (model intake).")
+    else:
         m = load(os.path.join(folder, "model.yaml"))
-        state = ((load(os.path.join(folder, "governance.yaml")).get("lifecycle") or {}).get("state")
-                 if os.path.exists(os.path.join(folder, "governance.yaml")) else None)
+        sku = str((m.get("deployment") or {}).get("sku", ""))
+        gov = os.path.join(folder, "governance.yaml")
+        state = ((load(gov).get("lifecycle") or {}).get("state")) if os.path.exists(gov) else None
+        live = str((m.get("model") or {}).get("version", ""))
+        asked = fields.get("version", "")
+        if asked and asked != live:
+            errors.append(f"`{model}` is on the platform at version {live}, not {asked}. A different version is a change to "
+                          "the model itself (evaluated and approved again), not a project's own deployment; ask the AI "
+                          "platform.")
         if m.get("connected"):
-            errors.append(f"`{model}` is a connected model (its endpoint belongs to the provider or the team): it has no "
-                          "deployment on the platform to dedicate.")
+            errors.append(f"`{model}` is a connected model: it runs on its provider's or team's endpoint, so the platform "
+                          "can't deploy it again for a project. Ask the endpoint's owner for capacity.")
         if state != "validated":
-            errors.append(f"`{model}` is {state or 'not onboarded'}, not validated: a project gets its own capacity of a "
-                          "model only once the model is validated.")
-        if name and NAME_RE.match(name) and name in taken_names(folder.split(os.sep)[-3]):
-            errors.append(f"**Dedicated deployment name** `{name}` is already used by a model or deployment: choose another.")
-    if name and not NAME_RE.match(name):
-        errors.append(f"**Dedicated deployment name** `{name}`: lowercase letters, digits, dots and hyphens, at most 63 characters.")
-    if project and not PROJECT_RE.match(project):
+            errors.append(f"`{model}` is {state or 'not onboarded'}, not validated: a project gets its own deployment of a "
+                          "model once the model is validated. Ask again then.")
+    if not project:
+        errors.append("**Requesting project(s)** is empty: name the project that will own the deployment.")
+    elif "," in project or " " in project:
+        errors.append("**Requesting project(s)**: a model that's already on the platform is deployed again for one "
+                      "project; name only that one.")
+    elif not PROJECT_RE.match(project):
         errors.append(f"**Requesting project(s)** `{project}`: lowercase letters, digits and hyphens.")
-    if fields.get("sku") and fields["sku"] not in SKUS:
-        errors.append(f"**Deployment type** `{fields['sku']}` isn't one of {', '.join(SKUS)}.")
+    elif folder and name in taken_names(folder.split(os.sep)[-3]):
+        errors.append(f"`{project}` already has its own deployment of `{model}` (`{name}`). To change its capacity, edit "
+                      "its file in a pull request.")
+    if name and not NAME_RE.match(name):
+        errors.append(f"The deployment name `{name}` is too long (at most 63 characters).")
     cap = fields.get("capacity", "")
-    if cap and not (cap.isdigit() and int(cap) > 0):
-        errors.append(f"**Capacity requested** `{cap}`: a whole number of thousand tokens per minute, above 0 (100 = 100,000 TPM).")
+    if not (cap.isdigit() and int(cap) > 0):
+        errors.append(f"**Capacity requested** `{cap}`: a whole number of thousand tokens per minute, above 0 "
+                      "(100 = 100,000 TPM).")
+    if not fields.get("reason"):
+        errors.append("**Business use case** is empty: why does the project need its own capacity?")
     rel = os.path.relpath(folder, ROOT) if folder else ""
     return {"complete": not errors, "errors": errors, "model": model, "name": name, "project": project,
-            "folder": rel, "file": f"{rel}/deployments/{name}.yaml" if rel and name else ""}
+            "sku": sku, "folder": rel, "file": f"{rel}/deployments/{name}.yaml" if rel and name else ""}
 
 
 def render(fields, out):
@@ -117,10 +125,10 @@ def render(fields, out):
     if not r["complete"]:
         sys.exit("The request isn't complete.")
     issue = os.environ.get("ISSUE_NUMBER", "")
-    body = {"name": r["name"], "project": r["project"], "sku": fields["sku"], "capacity": int(fields["capacity"])}
+    body = {"name": r["name"], "project": r["project"], "sku": r["sku"], "capacity": int(fields["capacity"])}
     with open(out, "w", encoding="utf-8") as fh:
-        fh.write(f"# Dedicated deployment of {r['model']} for project {r['project']} (request #{issue}). The AI platform "
-                 "approves the capacity in the pull request.\n")
+        fh.write(f"# {r['project']}'s own deployment of {r['model']} (request #{issue}). The AI platform approves the "
+                 "capacity in the pull request.\n")
         fh.write(yaml.safe_dump(body, sort_keys=False))
 
 
@@ -128,24 +136,26 @@ def summary(fields):
     r = check(fields)
     issue = os.environ.get("ISSUE_NUMBER", "")
     requester = os.environ.get("REQUESTER", "")
-    return f"""## What you are approving: a dedicated deployment
+    return f"""## What you are approving: {r['project']}'s own deployment of {r['model']}
+
+`{r['model']}` is already on the platform and validated, so this request gives the requesting project **its own
+deployment** of it: the same model and version, with its own capacity. No new evaluation: it inherits the model's.
 
 | | |
 |---|---|
-| Model | `{r['model']}` (validated: this deployment is the same model and version, so it needs no evaluation of its own) |
-| Project | `{r['project']}`: only this project can use it |
-| Deployment | `{r['name']}`, {fields.get('sku')} |
+| Model | `{r['model']}` |
+| Project | `{r['project']}`: only this project can use this deployment |
+| Deployment | `{r['name']}`, {r['sku']} (the model's deployment type) |
 | Capacity | {int(fields.get('capacity') or 0) * 1000:,} tokens per minute, from the subscription's quota for this model |
 | Requested by | @{requester} in #{issue} |
 
 **Why:** {" ".join((fields.get('reason') or '').split())}
 
-**Check before approving:** the subscription has this much quota left for `{r['model']}` and this deployment type in the
-hosting account's region (if not, the deployment fails at the merge). The plan on this pull request shows the
+**Check before approving:** the subscription has this much quota left for `{r['model']}` in this deployment type and
+the hosting account's region (if not, the deployment fails at the merge). The plan on this pull request shows the
 deployment to be created.
 
-**What merging does:** the deployment, its gateway backend, its registry entry and its kill switch are created. The
-project's calls are routed to it once its project configuration names it.
+**What merging does:** the deployment, its gateway backend, its registry entry and its kill switch are created.
 
 Closes #{issue}
 """
@@ -153,7 +163,9 @@ Closes #{issue}
 
 if __name__ == "__main__":
     f = parse(os.environ.get("ISSUE_BODY", ""))
-    if len(sys.argv) == 2 and sys.argv[1] == "check":
+    if len(sys.argv) == 2 and sys.argv[1] == "kind":
+        print(kind(f))
+    elif len(sys.argv) == 2 and sys.argv[1] == "check":
         print(json.dumps(check(f)))
     elif len(sys.argv) == 3 and sys.argv[1] == "render":
         render(f, sys.argv[2])

@@ -33,9 +33,6 @@ LABELS = {  # issue form label -> field
     "Business use case": "use_case", "Intended use and limitations": "intended_use", "Risk tier": "tier",
     "AICOE tier record ID": "tier_record", "AI Impact Assessment (AIIA) reference": "aiia",
     "Does the use case affect people (decisions about individuals)?": "affects_people",
-    "What do you need?": "request_type",
-    "Deployment type (dedicated capacity only)": "dedicated_sku",
-    "Dedicated deployment name (dedicated capacity only)": "dedicated_name",
     "New capability or replacement": "relation",
     "Replaces model (optional)": "replaces",
     "Requesting project(s)": "projects",
@@ -78,10 +75,7 @@ CLASSIC_PROFILES = {"classification"}
 V2_FIELDS = ("relation", "projects")
 NEW_CAPABILITY, REPLACEMENT = ("New capability (doesn't replace a model in use)", "Replaces a model in use (name it below)")
 PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
-# A request on the form before "What do you need?" existed is a new-model request. Dedicated capacity requests are
-# checked by scripts/deployment_request.py (the model pipeline's dedicated intake), not here.
-NEW_MODEL, DEDICATED = "New model on the platform", "Dedicated capacity of a model already on the platform"
-OPTIONAL = ({"request_type", "dedicated_sku", "dedicated_name", "replaces", "relation", "projects", "embedding_dimensions", "source", "hosting", "key_secret", "deployment_name", "evaluation",
+OPTIONAL = ({"replaces", "relation", "projects", "embedding_dimensions", "source", "hosting", "key_secret", "deployment_name", "evaluation",
              "evaluators", "provider_retirement"}
             | set(CONNECTED_FIELDS) | set(TRAINED_FIELDS) | set(CLASSIC_FIELDS))
 CATALOG, CONNECTED, TRAINED = ("Platform-provided (Foundry catalog)", "Third-party provider (connected)",
@@ -400,18 +394,8 @@ def duplicate_errors(fields, name):
     return errors
 
 
-def is_dedicated(fields):
-    return fields.get("request_type", "") == DEDICATED
-
-
 def check(fields):
     errors, refused = [], False
-    if is_dedicated(fields):
-        # Handled by the model pipeline's dedicated intake (deployment-intake, scripts/deployment_request.py).
-        return {"complete": False, "refused": False, "kind": "dedicated", "model": fields.get("model_name", "").lower(),
-                "tier": None, "labels": ["intake:needs-info"], "errors": [
-                    "This is a request for **dedicated capacity**: it's handled by the model pipeline (repository variable "
-                    "PIPELINE_MODE=staged), not by this intake."]}
     for label, key in LABELS.items():
         if key not in OPTIONAL and not fields.get(key):
             errors.append(f"**{label}** is empty.")

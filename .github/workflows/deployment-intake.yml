@@ -1,8 +1,8 @@
-# Intake stage for a dedicated capacity request (the model onboarding request form, "What do you need?" = dedicated
-# capacity of a model already on the platform): checks the request
-# (scripts/deployment_request.py: validated model, project, unique name, deployment type, capacity), writes
-# models/<model>/deployments/<name>.yaml on a branch and opens the pull request; the AI platform reviews it (the
-# approval). Called by the parent pipeline model-pipeline; by hand to re-run a request.
+# Intake stage when an onboarding request names a model already on the platform: the requesting project gets its own
+# deployment of it. Checks the request (scripts/deployment_request.py: same version, validated, Foundry-hosted, one
+# project without such a deployment yet, capacity), writes models/<model>/deployments/<model>-<project>.yaml on a
+# branch and opens the pull request; the AI platform reviews it (the approval). Called by the parent pipeline
+# model-pipeline; by hand to re-run a request.
 #
 #   needs information   label deployment:needs-info; one comment says what to fix; an open pull request is closed
 #   complete            pull request opened or updated (label deployment:in-review); ci and a plan-only deployment run
@@ -69,7 +69,7 @@ jobs:
         id: check
         run: |
           python scripts/deployment_request.py check > result.json
-          for k in complete name model project file; do echo "$k=$(jq -r .$k result.json)" >> "$GITHUB_ENV"; done
+          for k in complete name model project file sku; do echo "$k=$(jq -r .$k result.json)" >> "$GITHUB_ENV"; done
           echo "complete=$(jq -r .complete result.json)" >> "$GITHUB_OUTPUT"
           for l in deployment:needs-info deployment:in-review; do gh issue edit "$ISSUE_NUMBER" --remove-label "$l" 2>/dev/null || true; done
       - name: Open or update the pull request
@@ -83,12 +83,12 @@ jobs:
           if git fetch -q origin "$branch" 2>/dev/null; then git checkout -q -B "$branch" FETCH_HEAD; else git checkout -q -b "$branch"; fi
           mkdir -p "$(dirname "$file")"; cp "$RUNNER_TEMP/deployment.yaml" "$file"; git add "$file"
           if git diff --cached --quiet; then echo "Nothing changed."; else
-            git commit -q -m "Dedicated deployment $name of $model for $project (request #$ISSUE_NUMBER)" -m "Requested by @$REQUESTER."
+            git commit -q -m "$project's own deployment of $model: $name (request #$ISSUE_NUMBER)" -m "Requested by @$REQUESTER."
           fi
           git push -q -u origin "$branch"
           pr=$(gh pr list --head "$branch" --state all --json number,state --jq '[.[] | select(.state != "MERGED")][0] // empty')
           if [ -z "$pr" ]; then
-            url=$(gh pr create --base main --head "$branch" --title "Dedicated deployment $name of $model for $project (#$ISSUE_NUMBER)" --body-file pr.md)
+            url=$(gh pr create --base main --head "$branch" --title "$project's own deployment of $model (#$ISSUE_NUMBER)" --body-file pr.md)
           else
             n=$(jq -r .number <<<"$pr"); [ "$(jq -r .state <<<"$pr")" = CLOSED ] && gh pr reopen "$n"
             gh pr edit "$n" --body-file pr.md; url=$(gh pr view "$n" --json url --jq .url)
@@ -98,8 +98,8 @@ jobs:
           gh issue edit "$ISSUE_NUMBER" --add-label deployment:in-review
           gh workflow run ci.yml --ref "$branch"
           gh workflow run model-platform-deployment.yml --ref "$branch" -f plan_only=true
-          { echo "<!-- deployment-intake -->"; echo "### Dedicated deployment: in review"; echo
-            echo "The check passed: \`$name\`, $model for $project. Pull request: $url"; echo
+          { echo "<!-- deployment-intake -->"; echo "### Own deployment of an existing model: in review"; echo
+            echo "\`$model\` is already on the platform, so \`$project\` gets its own deployment of it (\`$name\`). Pull request: $url"; echo
             echo "**Next:** the AI platform reviews the capacity there. To change the request, edit this issue; the pull request follows."; } > comment.md
       - name: Close the pull request of a request that's no longer complete
         if: env.complete != 'true'
@@ -109,7 +109,7 @@ jobs:
           done
           gh label create deployment:needs-info --force --color fbca04 --description "Next: the requester edits the request" >/dev/null
           gh issue edit "$ISSUE_NUMBER" --add-label deployment:needs-info
-          { echo "<!-- deployment-intake -->"; echo "### Dedicated deployment: needs information"; echo
+          { echo "<!-- deployment-intake -->"; echo "### Own deployment of an existing model: needs information"; echo
             echo "**Next:** the requester edits this request to fix:"; jq -r '.errors[] | "- " + .' result.json; } > comment.md
       - name: Post the result (one comment, kept up to date)
         if: always()

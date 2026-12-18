@@ -1,8 +1,8 @@
-# Model pipeline (parent): the stages of bringing a model, or a project's dedicated deployment of one, onto the
-# platform. Each stage is its own reusable workflow; the parent runs them in order.
+# Model pipeline (parent): the stages of bringing a model onto the platform, or, when the requested model is already
+# there, of giving the requesting project its own deployment of it. Each stage is its own reusable workflow; the parent runs them in order.
 #
-#   intake       model request:       model-intake.yml        check, definition and test plan, pull request, plan
-#                deployment request:  deployment-intake.yml   check, deployment file, pull request, plan
+#   intake       new model:              model-intake.yml        check, definition and test plan, pull request, plan
+#                model already there:    deployment-intake.yml   check, the project's own deployment file, pull request
 #   approval     stage-approval.yml   kind pr-review: the code owners approve the pull request under main's branch
 #                                     protection (model: model risk and AI platform; dedicated deployment: AI
 #                                     platform). After the merge this stage records who, when, which commit.
@@ -14,8 +14,9 @@
 #   the merge of its pull request              runs: approval, deployment
 #   by hand                                    runs: the stages given, for a request (and its pull request)
 #
-# One request form (label intake). "What do you need?" decides the kind: a new model (branch intake/<issue>-<model>)
-# or dedicated capacity of a model already on the platform (branch deploy/<issue>-<name>).
+# One request form (label intake). The requested model decides the kind: not on the platform yet, a new model (branch
+# intake/<issue>-<model>); already on it, the requesting project's own deployment of it (branch deploy/<issue>-<name>,
+# no evaluation of its own: it inherits the model's; the AI platform approves the capacity).
 #
 # In use only when the repository variable PIPELINE_MODE is "staged"; otherwise model-intake and the deployment run as
 # before (deployment requests need staged mode). Repository variable APPLY_MODE: pipeline (default) | manual.
@@ -71,6 +72,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
       - id: s
         env:
           EVENT: ${{ github.event_name }}
@@ -85,11 +88,15 @@ jobs:
             *)            stages="${STAGES// /}" ;;
           esac
           s=",$stages,"
-          # Which kind of request: the form's "What do you need?" (a request made before that question existed is a
-          # new model).
+          # Which kind of request: is the requested model already on the platform (main's model folders)? A merged
+          # pull request's branch tells it directly.
           req=$(gh issue view "$ISSUE" -R "$GITHUB_REPOSITORY" --json body,author)
-          if jq -r .body <<<"$req" | awk '/^### What do you need\?/{f=1;next} /^### /{f=0} f' | grep -q "Dedicated capacity"; then kind=deployment; else kind=model; fi
           requester=$(jq -r .author.login <<<"$req")
+          case "$HEAD_REF" in
+            deploy/*) kind=deployment ;;
+            intake/*) kind=model ;;
+            *)        kind=$(ISSUE_BODY="$(jq -r .body <<<"$req")" python3 scripts/deployment_request.py kind) ;;
+          esac
           commit=""; before=""
           if [[ $s == *,approval,* || $s == *,deployment,* ]]; then
             [ -n "$PR" ] || { echo "::error::approval and deployment need the request's pull request."; exit 1; }
