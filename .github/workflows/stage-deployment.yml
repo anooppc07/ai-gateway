@@ -145,3 +145,8 @@ jobs:
             msg="**Deployment failed** ($RESULT). ${RUN_URL:+[Deployment]($RUN_URL) · }[Run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
           fi
           gh issue comment "$REQUEST" -R "$GITHUB_REPOSITORY" --body "$msg"
+          # A project's own deployment: its request leaves review once deployed.
+          if [ "$RESULT" = success ] && gh issue view "$REQUEST" -R "$GITHUB_REPOSITORY" --json labels --jq '[.labels[].name] | index("deployment:in-review") != null' | grep -q true; then
+            gh label create deployment:deployed -R "$GITHUB_REPOSITORY" --force --color 0e8a16 --description "Own deployment created" >/dev/null
+            gh issue edit "$REQUEST" -R "$GITHUB_REPOSITORY" --remove-label deployment:in-review --add-label deployment:deployed
+          fi

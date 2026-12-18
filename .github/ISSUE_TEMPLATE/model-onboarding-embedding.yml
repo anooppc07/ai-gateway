@@ -1,0 +1,175 @@
+# Onboarding request, embedding model from the Foundry catalog.
+# One of three forms (chat, embedding, connected or trained); each asks only what applies to its kind of model. The
+# labels are the ones scripts/intake.py and scripts/deployment_request.py read ("### <label>" in the request): keep
+# them identical across the forms. model-pipeline (or model-intake) checks the request and opens the pull request;
+# reviewing it is the approval.
+name: Onboard an embedding model (Foundry catalog)
+description: An embedding model from the Microsoft Foundry catalog, such as text-embedding-3-large.
+title: 'Onboard model: <model name>'
+labels:
+- intake
+body:
+- type: markdown
+  attributes:
+    value: |-
+      Fill in every field. The platform checks the request and opens a pull request; model risk and the AI platform
+      approve it (not you). Nothing reaches Azure until it is merged.
+
+      An **embedding model from the Foundry catalog**: it turns text into vectors for search and retrieval. It is
+      always evaluated with the embedding checks: vector size, retrieval recall, latency and tokens.
+
+      **Already on the platform?** Ask for the same model and version with your project: your project gets its own
+      deployment of it, with the capacity you ask for (no new onboarding).
+
+      **After raising it:** a field is changed by editing the request's text (the form isn't shown again). Type the
+      option exactly as offered.
+- type: input
+  id: model_name
+  attributes:
+    label: Model name
+    description: The provider's model name, as deployed (for example text-embedding-3-large).
+    placeholder: text-embedding-3-large
+  validations:
+    required: true
+- type: input
+  id: model_version
+  attributes:
+    label: Model version
+    description: The exact version to pin (for example 1). "latest" or an empty version is refused.
+    placeholder: '1'
+  validations:
+    required: true
+- type: dropdown
+  id: provider
+  attributes:
+    label: Provider
+    options:
+    - Azure OpenAI (Foundry Models sold by Azure)
+    default: 0
+    description: 'Foundry catalog models are sold by Azure. Another provider: use the "Connected or team-trained model"
+      form.'
+  validations:
+    required: true
+- type: dropdown
+  id: profile
+  attributes:
+    label: Model type
+    description: 'Embedding: evaluated with the embedding checks.'
+    options:
+    - embedding
+    default: 0
+  validations:
+    required: true
+- type: input
+  id: embedding_dimensions
+  attributes:
+    label: Embedding dimensions (embedding models only)
+    description: >-
+      The size of the vectors the model returns (for example 3072 for text-embedding-3-large). It is part of the
+      model's version: indexes built with one size can't be searched with another.
+    placeholder: '3072'
+  validations:
+    required: true
+- type: dropdown
+  id: relation
+  attributes:
+    label: New capability or replacement
+    description: A replacement is compared with the model it replaces, and the projects using that model are told when it
+      is validated. A new capability is compared with the reference model of its type (or, for the first model of a type,
+      with fixed thresholds).
+    options:
+    - New capability (doesn't replace a model in use)
+    - Replaces a model in use (name it below)
+  validations:
+    required: true
+- type: input
+  id: replaces
+  attributes:
+    label: Replaces model (optional)
+    description: 'Only for a replacement: the gateway name of the model in use that this one would replace (for example
+      gpt-5.4-mini). It must be validated and of the same kind.'
+    placeholder: gpt-5.4-mini
+  validations:
+    required: false
+- type: input
+  id: projects
+  attributes:
+    label: Requesting project(s)
+    description: The project(s) that need this model, as registered on the platform (comma-separated). They are told when
+      the model is validated and can then request it for their own evaluation.
+    placeholder: models-demo, credit-assist
+  validations:
+    required: true
+- type: input
+  id: capacity
+  attributes:
+    label: Capacity requested (thousand tokens per minute)
+    placeholder: '20'
+  validations:
+    required: true
+- type: input
+  id: owner
+  attributes:
+    label: Model owner
+    description: GitHub user who owns the model (accountable for it).
+    placeholder: '@anooppc07'
+  validations:
+    required: true
+- type: input
+  id: sponsor
+  attributes:
+    label: Model sponsor
+    description: The business sponsor (name or GitHub user).
+  validations:
+    required: true
+- type: textarea
+  id: use_case
+  attributes:
+    label: Business use case
+    description: What the model will be used for, by whom.
+  validations:
+    required: true
+- type: textarea
+  id: intended_use
+  attributes:
+    label: Intended use and limitations
+    description: What it should and shouldn't be used for. Published with the model's documentation.
+  validations:
+    required: true
+- type: dropdown
+  id: tier
+  attributes:
+    label: Risk tier
+    description: From the AICOE tier record. Tier 0 is prohibited.
+    options:
+    - Tier 1 (high)
+    - Tier 2
+    - Tier 3
+    - Tier 4 (limited risk)
+    - Tier 0 (prohibited)
+  validations:
+    required: true
+- type: input
+  id: tier_record
+  attributes:
+    label: AICOE tier record ID
+    placeholder: TR-2026-0001
+  validations:
+    required: true
+- type: input
+  id: aiia
+  attributes:
+    label: AI Impact Assessment (AIIA) reference
+    placeholder: AIIA-2026-0001
+  validations:
+    required: true
+- type: dropdown
+  id: affects_people
+  attributes:
+    label: Does the use case affect people (decisions about individuals)?
+    description: From the AIIA. "Yes" makes a fairness evaluation required.
+    options:
+    - 'No'
+    - 'Yes'
+  validations:
+    required: true

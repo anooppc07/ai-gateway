@@ -11,8 +11,8 @@ the pull request that the approvers review. The pull request review is the appro
   intake.py summary               reads ISSUE_BODY, ISSUE_NUMBER, REQUESTER; prints the pull request description: a
                                   plain-language summary for approvers who don't read YAML
 
-The issue form is .github/ISSUE_TEMPLATE/model-onboarding.yml. GitHub renders each field as "### <label>" followed by
-the value ("_No response_" when empty).
+The issue forms are .github/ISSUE_TEMPLATE/model-onboarding-{chat,embedding,connected}.yml, with the same labels.
+GitHub renders each field as "### <label>" followed by the value ("_No response_" when empty).
 """
 import datetime
 import glob

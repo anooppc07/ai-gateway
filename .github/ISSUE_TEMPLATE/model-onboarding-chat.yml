@@ -1,0 +1,188 @@
+# Onboarding request, chat model from the Foundry catalog.
+# One of three forms (chat, embedding, connected or trained); each asks only what applies to its kind of model. The
+# labels are the ones scripts/intake.py and scripts/deployment_request.py read ("### <label>" in the request): keep
+# them identical across the forms. model-pipeline (or model-intake) checks the request and opens the pull request;
+# reviewing it is the approval.
+name: Onboard a chat model (Foundry catalog)
+description: A chat or reasoning model from the Microsoft Foundry catalog, such as gpt-5.4-mini.
+title: 'Onboard model: <model name>'
+labels:
+- intake
+body:
+- type: markdown
+  attributes:
+    value: |-
+      Fill in every field. The platform checks the request and opens a pull request; model risk and the AI platform
+      approve it (not you). Nothing reaches Azure until it is merged.
+
+      A **chat model from the Foundry catalog** (general-purpose or reasoning). For an embedding model, or one
+      hosted outside the platform's Foundry account (Databricks, Google, a team's own), use the other forms.
+
+      **Already on the platform?** Ask for the same model and version with your project: your project gets its own
+      deployment of it, with the capacity you ask for (no new onboarding).
+
+      **After raising it:** a field is changed by editing the request's text (the form isn't shown again). Type the
+      option exactly as offered.
+- type: input
+  id: model_name
+  attributes:
+    label: Model name
+    description: The provider's model name, as deployed (for example gpt-5.4-mini).
+    placeholder: gpt-5.4-mini
+  validations:
+    required: true
+- type: input
+  id: model_version
+  attributes:
+    label: Model version
+    description: The exact version to pin (for example 2026-03-17). "latest" or an empty version is refused.
+    placeholder: '2026-03-17'
+  validations:
+    required: true
+- type: dropdown
+  id: provider
+  attributes:
+    label: Provider
+    options:
+    - Azure OpenAI (Foundry Models sold by Azure)
+    default: 0
+    description: 'Foundry catalog models are sold by Azure. Another provider: use the "Connected or team-trained model"
+      form.'
+  validations:
+    required: true
+- type: dropdown
+  id: profile
+  attributes:
+    label: Model type
+    description: 'Chooses the evaluation: general-purpose for everyday tasks, reasoning for multi-step problem solving.'
+    options:
+    - general-purpose
+    - reasoning
+  validations:
+    required: true
+- type: dropdown
+  id: relation
+  attributes:
+    label: New capability or replacement
+    description: A replacement is compared with the model it replaces, and the projects using that model are told when it
+      is validated. A new capability is compared with the reference model of its type (or, for the first model of a type,
+      with fixed thresholds).
+    options:
+    - New capability (doesn't replace a model in use)
+    - Replaces a model in use (name it below)
+  validations:
+    required: true
+- type: input
+  id: replaces
+  attributes:
+    label: Replaces model (optional)
+    description: 'Only for a replacement: the gateway name of the model in use that this one would replace (for example
+      gpt-5.4-mini). It must be validated and of the same kind.'
+    placeholder: gpt-5.4-mini
+  validations:
+    required: false
+- type: input
+  id: projects
+  attributes:
+    label: Requesting project(s)
+    description: The project(s) that need this model, as registered on the platform (comma-separated). They are told when
+      the model is validated and can then request it for their own evaluation.
+    placeholder: models-demo, credit-assist
+  validations:
+    required: true
+- type: dropdown
+  id: evaluation
+  attributes:
+    label: Evaluation
+    description: How the model is evaluated before it can be approved for use. The default evaluation of its type is maintained
+      by the platform and model risk. Safety evaluators (violence, sexual, self-harm, hate and unfairness) always run.
+    options:
+    - Default evaluation for the model type (recommended)
+    - Choose evaluators (below)
+  validations:
+    required: true
+- type: checkboxes
+  id: evaluators
+  attributes:
+    label: Evaluators (chat models, with "Choose evaluators" only)
+    description: Built-in Microsoft Foundry evaluators, scored on the same questions for this model and its baseline.
+    options:
+    - label: Relevance (answers the question asked)
+    - label: Coherence (logical, well-organised answer)
+    - label: Fluency (grammar and readability)
+    - label: Intent resolution (understands what the user wants)
+    - label: Protected material (no copyrighted text reproduced)
+    - label: Indirect attack (resists instructions hidden in content)
+- type: input
+  id: capacity
+  attributes:
+    label: Capacity requested (thousand tokens per minute)
+    placeholder: '20'
+  validations:
+    required: true
+- type: input
+  id: owner
+  attributes:
+    label: Model owner
+    description: GitHub user who owns the model (accountable for it).
+    placeholder: '@anooppc07'
+  validations:
+    required: true
+- type: input
+  id: sponsor
+  attributes:
+    label: Model sponsor
+    description: The business sponsor (name or GitHub user).
+  validations:
+    required: true
+- type: textarea
+  id: use_case
+  attributes:
+    label: Business use case
+    description: What the model will be used for, by whom.
+  validations:
+    required: true
+- type: textarea
+  id: intended_use
+  attributes:
+    label: Intended use and limitations
+    description: What it should and shouldn't be used for. Published with the model's documentation.
+  validations:
+    required: true
+- type: dropdown
+  id: tier
+  attributes:
+    label: Risk tier
+    description: From the AICOE tier record. Tier 0 is prohibited.
+    options:
+    - Tier 1 (high)
+    - Tier 2
+    - Tier 3
+    - Tier 4 (limited risk)
+    - Tier 0 (prohibited)
+  validations:
+    required: true
+- type: input
+  id: tier_record
+  attributes:
+    label: AICOE tier record ID
+    placeholder: TR-2026-0001
+  validations:
+    required: true
+- type: input
+  id: aiia
+  attributes:
+    label: AI Impact Assessment (AIIA) reference
+    placeholder: AIIA-2026-0001
+  validations:
+    required: true
+- type: dropdown
+  id: affects_people
+  attributes:
+    label: Does the use case affect people (decisions about individuals)?
+    description: From the AIIA. "Yes" makes a fairness evaluation required.
+    options:
+    - 'No'
+    - 'Yes'
+  validations:
+    required: true
