@@ -1,0 +1,124 @@
+# Model pipeline (parent): the stages of bringing a model onto the platform. Each stage is its own reusable workflow;
+# the parent runs them in order and a team can run only the stages it needs.
+#
+#   onboarding           model-intake.yml     check the request, write the definition and test plan, open the
+#                                             definition pull request, plan (nothing deployed)
+#   approval (onboard)   stage-approval.yml   kind pr-review: the code owners approve the pull request under main's
+#                                             branch protection; after the merge this stage records who, when, which
+#                                             commit
+#   apply                stage-apply.yml      deploy the merged commit locked (pipeline) or hand it over (manual)
+#   (next deliveries: evals, approval "validate" (kind environment), governance)
+#
+# Entry points, because a person decides in between:
+#   an onboarding request (opened, edited, reopened)   runs: onboarding
+#   the merge of its definition pull request           runs: approval (onboard), apply
+#   by hand                                            runs: the stages given, for a request (and its pull request)
+#
+# In use only when the repository variable PIPELINE_MODE is "staged"; otherwise model-intake and the deployment run as
+# before. Repository variable APPLY_MODE: pipeline (default) | manual.
+name: model-pipeline
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+  pull_request:
+    types: [closed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Request issue number"
+        required: true
+      stages:
+        description: "Stages to run, comma-separated: onboarding | approval,apply (after the merge)"
+        required: true
+        default: onboarding
+      pr:
+        description: "Definition pull request (for approval,apply)"
+        required: false
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  actions: write
+  id-token: write
+
+concurrency:
+  group: model-pipeline-${{ github.event.issue.number || inputs.issue || github.event.pull_request.head.ref }}
+  cancel-in-progress: false
+
+jobs:
+  start:
+    # Requests: open intake requests not yet approved. Merges: definition pull requests (branch intake/<issue>-<model>).
+    if: >-
+      github.event_name == 'workflow_dispatch' || (vars.PIPELINE_MODE == 'staged' && (
+        (github.event_name == 'issues' && contains(github.event.issue.labels.*.name, 'intake') &&
+         github.event.issue.state == 'open' && !contains(github.event.issue.labels.*.name, 'onboarding:approved')) ||
+        (github.event_name == 'pull_request' && github.event.pull_request.merged == true &&
+         startsWith(github.event.pull_request.head.ref, 'intake/'))))
+    runs-on: ubuntu-latest
+    outputs:
+      issue: ${{ steps.s.outputs.issue }}
+      stages: ${{ steps.s.outputs.stages }}
+      pr: ${{ steps.s.outputs.pr }}
+      requester: ${{ steps.s.outputs.requester }}
+      commit: ${{ steps.s.outputs.commit }}
+      before: ${{ steps.s.outputs.before }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - id: s
+        env:
+          EVENT: ${{ github.event_name }}
+          ISSUE: ${{ github.event.issue.number || inputs.issue }}
+          STAGES: ${{ inputs.stages }}
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          case "$EVENT" in
+            issues)       stages=onboarding ;;
+            pull_request) stages=approval,apply; ISSUE=$(sed -E 's#^intake/([0-9]+)-.*#\1#' <<<"$HEAD_REF") ;;
+            *)            stages="${STAGES// /}" ;;
+          esac
+          s=",$stages,"
+          commit=""; before=""
+          if [[ $s == *,approval,* || $s == *,apply,* ]]; then
+            [ -n "$PR" ] || { echo "::error::approval and apply need the definition pull request."; exit 1; }
+            pr=$(gh pr view "$PR" -R "$GITHUB_REPOSITORY" --json mergeCommit,state)
+            [ "$(jq -r .state <<<"$pr")" = MERGED ] || { echo "::error::#$PR isn't merged yet: approval and apply run after the merge."; exit 1; }
+            commit=$(jq -r .mergeCommit.oid <<<"$pr")
+            before=$(gh api "repos/$GITHUB_REPOSITORY/commits/$commit" --jq '.parents[0].sha')
+          fi
+          [[ $s == *,apply,* && $s != *,approval,* ]] && { echo "::error::apply needs approval"; exit 1; }
+          requester=$(gh issue view "$ISSUE" -R "$GITHUB_REPOSITORY" --json author --jq .author.login)
+          { echo "issue=$ISSUE"; echo "stages=$s"; echo "pr=$PR"; echo "requester=$requester"; echo "commit=$commit"; echo "before=$before"; } >> "$GITHUB_OUTPUT"
+          echo "Request #$ISSUE · stages: $stages${PR:+ · pull request #$PR}" >> "$GITHUB_STEP_SUMMARY"
+
+  onboarding:
+    needs: start
+    if: contains(needs.start.outputs.stages, ',onboarding,')
+    uses: ./.github/workflows/model-intake.yml
+    with:
+      issue: ${{ needs.start.outputs.issue }}
+
+  approval:
+    needs: start
+    if: contains(needs.start.outputs.stages, ',approval,')
+    uses: ./.github/workflows/stage-approval.yml
+    with:
+      gate: onboard
+      kind: pr-review
+      pr: ${{ needs.start.outputs.pr }}
+      request: ${{ needs.start.outputs.issue }}
+      requester: ${{ needs.start.outputs.requester }}
+
+  apply:
+    needs: [start, approval]
+    if: contains(needs.start.outputs.stages, ',apply,') && needs.approval.result == 'success'
+    uses: ./.github/workflows/stage-apply.yml
+    with:
+      commit: ${{ needs.start.outputs.commit }}
+      before: ${{ needs.start.outputs.before }}
+      request: ${{ needs.start.outputs.issue }}
+      apply_mode: ${{ vars.APPLY_MODE || 'pipeline' }}

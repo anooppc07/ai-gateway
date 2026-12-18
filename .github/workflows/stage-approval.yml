@@ -1,0 +1,176 @@
+# Stage: approval. The human gate of the parent pipelines, in two kinds:
+#
+#   pr-review     the gate approves a CHANGE TO FILES (onboard, retire): the approval is the pull request review by
+#                 the code owners, under main's branch protection (separation-of-duties, the other required checks,
+#                 dismiss stale approvals). The parent runs this stage after the merge: it confirms the approval on the
+#                 merged commit and records who approved, when and on which commit. No bypass, nothing waits here.
+#   environment   the gate approves a DECISION ON WHAT IS ALREADY IN MAIN (validate after evals, releases): the job
+#                 waits for a reviewer of the GitHub environment model-approval-<gate> (required reviewers, prevent
+#                 self-review). Rejected: the parent stops. No answer in 30 days: GitHub fails the job; re-run it.
+#
+# Both kinds refuse an approval by the requester, and output approver, approved_at and comment for the later stages
+# (the governance stage writes them into the decision record).
+name: stage-approval
+
+on:
+  workflow_call:
+    inputs:
+      gate:
+        description: "Gate name: onboard, validate, retire, ..."
+        type: string
+        required: true
+      kind:
+        description: "pr-review | environment"
+        type: string
+        required: true
+      pr:
+        description: "pr-review: the merged pull request"
+        type: string
+        default: ""
+      environment:
+        description: "environment: GitHub environment holding the approvers (default model-approval-<gate>)"
+        type: string
+        default: ""
+      request:
+        description: "Request issue number"
+        type: string
+        default: ""
+      requester:
+        description: "GitHub user who asked (can't approve)"
+        type: string
+        default: ""
+      summary:
+        description: "environment: what is being approved, in Markdown (shown on the run)"
+        type: string
+        default: ""
+    outputs:
+      approver:
+        description: "GitHub user(s) who approved"
+        value: ${{ jobs.record.outputs.approver }}
+      approved_at:
+        description: "When (UTC, ISO 8601)"
+        value: ${{ jobs.record.outputs.approved_at }}
+      comment:
+        value: ${{ jobs.record.outputs.comment }}
+      commit:
+        description: "pr-review: the approved head commit"
+        value: ${{ jobs.record.outputs.commit }}
+  # By hand, to test a gate on its own.
+  workflow_dispatch:
+    inputs:
+      gate:
+        description: "Gate name"
+        required: true
+        default: onboard
+      kind:
+        description: "pr-review | environment"
+        required: true
+        type: choice
+        options: [pr-review, environment]
+      pr:
+        description: "pr-review: the merged pull request"
+        required: false
+      request:
+        description: "Request issue number (optional)"
+        required: false
+      requester:
+        description: "GitHub user who asked (optional; can't approve)"
+        required: false
+
+permissions:
+  contents: read
+  actions: read        # environment: read the run's approvals
+  pull-requests: read  # pr-review: read the reviews
+  issues: write        # environment: post the approval on the request
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  gate:
+    # environment kind only: the job waits here for a reviewer.
+    if: inputs.kind == 'environment'
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment != '' && inputs.environment || format('model-approval-{0}', inputs.gate) }}
+    steps:
+      - name: What was approved
+        env:
+          GATE: ${{ inputs.gate }}
+          SUMMARY: ${{ inputs.summary }}
+        run: |
+          { echo "## Approval: $GATE"; echo; printf '%s\n' "$SUMMARY"; } >> "$GITHUB_STEP_SUMMARY"
+
+  record:
+    needs: gate
+    if: always() && (inputs.kind == 'pr-review' || needs.gate.result == 'success')
+    runs-on: ubuntu-latest
+    outputs:
+      approver: ${{ steps.who.outputs.approver }}
+      approved_at: ${{ steps.who.outputs.approved_at }}
+      comment: ${{ steps.who.outputs.comment }}
+      commit: ${{ steps.who.outputs.commit }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GATE: ${{ inputs.gate }}
+      KIND: ${{ inputs.kind }}
+      PR: ${{ inputs.pr }}
+      ENVIRONMENT: ${{ inputs.environment != '' && inputs.environment || format('model-approval-{0}', inputs.gate) }}
+      REQUEST: ${{ inputs.request }}
+      REQUESTER: ${{ inputs.requester }}
+    steps:
+      - name: Who approved
+        id: who
+        run: |
+          commit=""
+          if [ "$KIND" = pr-review ]; then
+            [ -n "$PR" ] || { echo "::error::pr-review needs the pull request number."; exit 1; }
+            pr=$(gh pr view "$PR" -R "$GITHUB_REPOSITORY" --json state,headRefOid,mergedAt,author)
+            [ "$(jq -r .state <<<"$pr")" = MERGED ] || { echo "::error::Pull request #$PR isn't merged: the gate isn't passed."; exit 1; }
+            commit=$(jq -r .headRefOid <<<"$pr")
+            # Approvals on the merged head commit, by anyone but the requester (branch protection already required
+            # them; this records them).
+            reviews=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --paginate --jq \
+              "[.[] | select(.state == \"APPROVED\" and .commit_id == \"$commit\")]")
+            approver=$(jq -r --arg r "${REQUESTER,,}" '[.[] | .user.login | select(ascii_downcase != $r)] | unique | join(",")' <<<"$reviews")
+            approved_at=$(jq -r '[.[].submitted_at] | max // empty' <<<"$reviews")
+            comment=$(jq -r '[.[].body | select(. != "")] | join(" / ")' <<<"$reviews" | tr '\n' ' ')
+            [ -n "$approver" ] || { echo "::error::No approval of #$PR's merged commit by anyone other than the requester."; exit 1; }
+            where="pull request #$PR, commit \`${commit:0:7}\`"
+          else
+            a=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" --jq \
+              "[.[] | select(.state == \"approved\") | select(any(.environments[]; .name == \"$ENVIRONMENT\"))] | last // empty")
+            [ -n "$a" ] || { echo "::error::No approval found for environment $ENVIRONMENT on this run."; exit 1; }
+            approver=$(jq -r .user.login <<<"$a")
+            comment=$(jq -r '.comment // ""' <<<"$a" | tr '\n' ' ')
+            approved_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+            if [ -n "$REQUESTER" ] && [ "${approver,,}" = "${REQUESTER,,}" ]; then
+              echo "::error::@$approver asked for this and can't approve it. Turn on Prevent self-review on $ENVIRONMENT."
+              exit 1
+            fi
+            where="environment $ENVIRONMENT"
+          fi
+          {
+            echo "approver=$approver"
+            echo "approved_at=$approved_at"
+            echo "comment=$comment"
+            echo "commit=$commit"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "## Approved: $GATE"
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Approver | ${approver//,/, } |"
+            echo "| When (UTC) | $approved_at |"
+            echo "| Where | $where |"
+            echo "| Comment | ${comment:-none} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Post it on the request
+        # pr-review: model-intake-decision already reports the review on the request.
+        if: inputs.kind == 'environment' && inputs.request != ''
+        env:
+          APPROVER: ${{ steps.who.outputs.approver }}
+          WHEN: ${{ steps.who.outputs.approved_at }}
+          COMMENT: ${{ steps.who.outputs.comment }}
+        run: |
+          gh issue comment "$REQUEST" --body "**Approved: $GATE** by @$APPROVER at $WHEN (UTC)${COMMENT:+: $COMMENT}. [Run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"

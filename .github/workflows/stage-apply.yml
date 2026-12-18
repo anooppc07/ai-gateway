@@ -1,0 +1,147 @@
+# Stage: apply. After the onboarding approval (the merged, reviewed pull request): deploys the merged commit with the
+# existing model-platform-deployment (deployment locked, backend, kill switch, registry entry, catalog, smoke test,
+# decision records) and waits for its result. The stage fails if the deployment fails.
+#
+#   apply_mode pipeline   the merge to main starts model-platform-deployment (push); this stage follows that run, and
+#                         starts it by hand only if no run for the commit appears (default)
+#   apply_mode manual     nothing is deployed by the pipeline: the request gets the commit, the Terraform folder and the
+#                         commands for the deployment team (a verify stage follows in a later delivery)
+#
+# No merging and no special token here: the pull request was merged by a person, under main's branch protection.
+name: stage-apply
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        description: "The merged commit on main"
+        type: string
+        required: true
+      before:
+        description: "main before the merge (decision records for the changes since)"
+        type: string
+        default: ""
+      request:
+        description: "Request issue number (progress is posted there)"
+        type: string
+        default: ""
+      apply_mode:
+        description: "pipeline | manual"
+        type: string
+        default: pipeline
+    outputs:
+      deployment_run:
+        description: "URL of the deployment run (pipeline mode)"
+        value: ${{ jobs.deploy.outputs.run_url }}
+  # By hand, to test the stage on its own.
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "The merged commit on main"
+        required: true
+      before:
+        description: "main before the merge (optional)"
+        required: false
+      request:
+        description: "Request issue number (optional)"
+        required: false
+      apply_mode:
+        description: "pipeline | manual"
+        required: true
+        default: pipeline
+        type: choice
+        options: [pipeline, manual]
+
+permissions:
+  contents: read
+  issues: write
+  actions: write         # start (if needed) and follow the deployment run
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  deploy:
+    if: inputs.apply_mode != 'manual'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    outputs:
+      run_url: ${{ steps.follow.outputs.run_url }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      COMMIT: ${{ inputs.commit }}
+      BEFORE: ${{ inputs.before }}
+    steps:
+      - name: Deploy the merged commit and wait
+        id: follow
+        run: |
+          find_run() {   # a model-platform-deployment run on main for the merged commit (not a plan-only pull request run)
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/model-platform-deployment.yml/runs?branch=main&head_sha=$COMMIT&per_page=10" \
+              --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")][0].id // empty'
+          }
+          # The merge started the push deployment; give it a minute to appear.
+          for i in 1 2 3 4 5 6; do run=$(find_run); [ -n "$run" ] && break; sleep 10; done
+          if [ -z "$run" ]; then
+            echo "No deployment run for $COMMIT: starting it."
+            gh workflow run model-platform-deployment.yml -R "$GITHUB_REPOSITORY" --ref main ${BEFORE:+-f records_since="$BEFORE"}
+            for i in $(seq 1 18); do sleep 10; run=$(find_run); [ -n "$run" ] && break; done
+          fi
+          [ -n "$run" ] || { echo "::error::No deployment run for $COMMIT."; exit 1; }
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run"
+          echo "run_url=$url" >> "$GITHUB_OUTPUT"
+          echo "Deployment run: $url"
+          while :; do
+            s=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '"\(.status) \(.conclusion)"')
+            case "$s" in completed*) break;; esac
+            sleep 30
+          done
+          conclusion=${s#completed }
+          echo "Deployment of \`${COMMIT:0:7}\`: [$conclusion]($url)" >> "$GITHUB_STEP_SUMMARY"
+          [ "$conclusion" = "success" ] || { echo "::error::Deployment $conclusion: $url"; exit 1; }
+
+  handover:
+    if: inputs.apply_mode == 'manual'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      COMMIT: ${{ inputs.commit }}
+      REQUEST: ${{ inputs.request }}
+    steps:
+      - name: Hand over to the deployment team
+        run: |
+          body=$(cat <<EOF
+          **Ready for deployment (manual apply).** The approved definition is merged as \`$COMMIT\`.
+
+          For the deployment team, with your own identity:
+          \`\`\`bash
+          git fetch origin && git checkout $COMMIT
+          cd gateway/terraform/platform-deployment
+          terraform init   # the environment's state backend
+          terraform plan   # check the changes match the approved pull request
+          terraform apply
+          \`\`\`
+          Reply on this request when it's applied; the pipeline then verifies the live state.
+          EOF
+          )
+          printf '%s\n' "$body" >> "$GITHUB_STEP_SUMMARY"
+          [ -z "$REQUEST" ] || gh issue comment "$REQUEST" --body "$body"
+
+  report:
+    needs: deploy
+    if: always() && inputs.request != '' && inputs.apply_mode != 'manual'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REQUEST: ${{ inputs.request }}
+      RESULT: ${{ needs.deploy.result }}
+      RUN_URL: ${{ needs.deploy.outputs.run_url }}
+    steps:
+      - name: Post the result on the request
+        run: |
+          if [ "$RESULT" = success ]; then
+            msg="**Applied:** deployed locked (no project can use it until it's validated). [Deployment]($RUN_URL)"
+          else
+            msg="**Apply failed** ($RESULT). ${RUN_URL:+[Deployment]($RUN_URL) · }[Run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
+          fi
+          gh issue comment "$REQUEST" --body "$msg"
