@@ -4,7 +4,7 @@
 # it is merged.
 name: Model onboarding request
 description: Ask the platform to onboard a model (vendor or catalogue model). Captures ownership, use, risk tier and AIIA.
-title: "Onboard model: <model name>"
+title: "Onboard model: <model name>  (or Dedicated capacity: <model> for <project>)"
 labels: ["intake"]
 body:
   - type: markdown
@@ -13,11 +13,26 @@ body:
         Fill in every field. The platform checks the request and opens a pull request; model risk and the AI platform
         approve it (not you). If the model replaces one in use, name it: the model is then evaluated against it as soon
         as it is deployed, and model risk validates the result before any project can use it.
+  - type: dropdown
+    id: request_type
+    attributes:
+      label: What do you need?
+      description: >-
+        A new model on the platform (evaluated and approved before any project uses it), or dedicated capacity
+        (tokens per minute reserved for one project) of a model already validated on the platform. For dedicated
+        capacity, fill in the model name, requesting project, capacity, owner, business use case and the two
+        "dedicated capacity only" fields, and leave the "new model only" fields empty.
+      options:
+        - New model on the platform
+        - Dedicated capacity of a model already on the platform
+    validations:
+      required: true
   - type: input
     id: model_name
     attributes:
       label: Model name
-      description: The provider's model name, as deployed (for example gpt-5.4-mini).
+      description: >-
+        Dedicated capacity, the gateway name of the model already on the platform. New model, the name to give it. The provider's model name, as deployed (for example gpt-5.4-mini).
       placeholder: gpt-5.4-mini
     validations:
       required: true
@@ -25,10 +40,11 @@ body:
     id: model_version
     attributes:
       label: Model version
-      description: The exact version to pin (for example 2026-03-17). "latest" or an empty version is refused.
+      description: >-
+        New model only. The exact version to pin (for example 2026-03-17). "latest" or an empty version is refused.
       placeholder: "2026-03-17"
     validations:
-      required: true
+      required: false   # required for a new model: the intake check enforces it
   - type: dropdown
     id: provider
     attributes:
@@ -40,13 +56,13 @@ body:
         - Google
         - Other provider (OpenAI-compatible endpoint)
     validations:
-      required: true
+      required: false   # required for a new model: the intake check enforces it
   - type: dropdown
     id: source
     attributes:
       label: Model source
       description: >-
-        A model from the Foundry catalog; a third-party provider's model connected through the gateway (for example
+        New model only. A model from the Foundry catalog; a third-party provider's model connected through the gateway (for example
         Google Gemini); or one a team trained or fine-tuned on a separate training platform. Connected and trained models
         also need the sections at the end of this form.
       options:
@@ -54,13 +70,13 @@ body:
         - Third-party provider (connected)
         - Trained or fine-tuned by a team
     validations:
-      required: true
+      required: false   # required for a new model: the intake check enforces it
   - type: dropdown
     id: profile
     attributes:
       label: Model type
       description: >-
-        Chooses the evaluation pack. classification: a classic (tabular) ML model trained by a team, such as a
+        New model only. Chooses the evaluation pack. classification: a classic (tabular) ML model trained by a team, such as a
         scikit-learn or XGBoost classifier, served on the team's Azure Machine Learning or Databricks endpoint.
       options:
         - general-purpose
@@ -68,7 +84,7 @@ body:
         - embedding
         - classification
     validations:
-      required: true
+      required: false   # required for a new model: the intake check enforces it
   - type: input
     id: embedding_dimensions
     attributes:
@@ -84,14 +100,14 @@ body:
     attributes:
       label: New capability or replacement
       description: >-
-        A replacement is compared with the model it replaces, and the projects using that model are told when it is
+        New model only. A replacement is compared with the model it replaces, and the projects using that model are told when it is
         validated. A new capability is compared with the reference model of its type (or, for the first model of a
         type, with fixed thresholds).
       options:
         - New capability (doesn't replace a model in use)
         - Replaces a model in use (name it below)
     validations:
-      required: true
+      required: false   # required for a new model: the intake check enforces it
   - type: input
     id: replaces
     attributes:
@@ -107,7 +123,7 @@ body:
     attributes:
       label: Requesting project(s)
       description: >-
-        The project(s) that need this model, as registered on the platform (comma-separated). They are told when the
+        Dedicated capacity, the one project that owns it. The project(s) that need this model, as registered on the platform (comma-separated). They are told when the
         model is validated and can then request it for their own evaluation.
       placeholder: models-demo, credit-assist
     validations:
@@ -117,7 +133,7 @@ body:
     attributes:
       label: Evaluation
       description: >-
-        How the model is evaluated before it can be approved for use. The default evaluation of its type is
+        New model only. How the model is evaluated before it can be approved for use. The default evaluation of its type is
         maintained by the platform and model risk. Safety evaluators (violence, sexual, self-harm, hate and
         unfairness) always run. Embedding models always get the embedding checks (vector size, retrieval recall,
         latency).
@@ -125,7 +141,7 @@ body:
         - Default evaluation for the model type (recommended)
         - Choose evaluators (below)
     validations:
-      required: true
+      required: false   # required for a new model: the intake check enforces it
   - type: checkboxes
     id: evaluators
     attributes:
@@ -142,9 +158,29 @@ body:
     id: capacity
     attributes:
       label: Capacity requested (thousand tokens per minute)
+      description: >-
+        Dedicated capacity, the project's own capacity. New model, the shared capacity. 20 = 20,000 tokens per minute.
       placeholder: "20"
     validations:
       required: true
+  - type: dropdown
+    id: dedicated_sku
+    attributes:
+      label: Deployment type (dedicated capacity only)
+      description: Where requests are processed. The subscription needs quota for the model in this type.
+      options:
+        - GlobalStandard
+        - DataZoneStandard
+        - Standard
+    validations:
+      required: false
+  - type: input
+    id: dedicated_name
+    attributes:
+      label: Dedicated deployment name (dedicated capacity only)
+      description: Lowercase letters, digits, dots and hyphens. Unique on the platform.
+    validations:
+      required: false
   - type: input
     id: owner
     attributes:
@@ -157,9 +193,10 @@ body:
     id: sponsor
     attributes:
       label: Model sponsor
-      description: The business sponsor (name or GitHub user).
+      description: >-
+        New model only. The business sponsor (name or GitHub user).
     validations:
-      required: true
+      required: false   # required for a new model: the intake check enforces it
   - type: textarea
     id: use_case
     attributes:
@@ -171,14 +208,16 @@ body:
     id: intended_use
     attributes:
       label: Intended use and limitations
-      description: What it should and shouldn't be used for. Published with the model's documentation.
+      description: >-
+        New model only. What it should and shouldn't be used for. Published with the model's documentation.
     validations:
-      required: true
+      required: false   # required for a new model: the intake check enforces it
   - type: dropdown
     id: tier
     attributes:
       label: Risk tier
-      description: From the AICOE tier record. Tier 0 is prohibited.
+      description: >-
+        New model only. From the AICOE tier record. Tier 0 is prohibited.
       options:
         - Tier 1 (high)
         - Tier 2
@@ -186,31 +225,32 @@ body:
         - Tier 4 (limited risk)
         - Tier 0 (prohibited)
     validations:
-      required: true
+      required: false   # required for a new model: the intake check enforces it
   - type: input
     id: tier_record
     attributes:
       label: AICOE tier record ID
       placeholder: TR-2026-0001
     validations:
-      required: true
+      required: false   # required for a new model: the intake check enforces it
   - type: input
     id: aiia
     attributes:
       label: AI Impact Assessment (AIIA) reference
       placeholder: AIIA-2026-0001
     validations:
-      required: true
+      required: false   # required for a new model: the intake check enforces it
   - type: dropdown
     id: affects_people
     attributes:
       label: Does the use case affect people (decisions about individuals)?
-      description: From the AIIA. "Yes" makes a fairness evaluation required.
+      description: >-
+        New model only. From the AIIA. "Yes" makes a fairness evaluation required.
       options:
         - "No"
         - "Yes"
     validations:
-      required: true
+      required: false   # required for a new model: the intake check enforces it
   - type: markdown
     attributes:
       value: |

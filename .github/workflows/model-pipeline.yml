@@ -14,8 +14,8 @@
 #   the merge of its pull request              runs: approval, deployment
 #   by hand                                    runs: the stages given, for a request (and its pull request)
 #
-# Requests and their pull requests: model onboarding (label intake, branch intake/<issue>-<model>); dedicated
-# deployment (label deployment-request, branch deploy/<issue>-<name>).
+# One request form (label intake). "What do you need?" decides the kind: a new model (branch intake/<issue>-<model>)
+# or dedicated capacity of a model already on the platform (branch deploy/<issue>-<name>).
 #
 # In use only when the repository variable PIPELINE_MODE is "staged"; otherwise model-intake and the deployment run as
 # before (deployment requests need staged mode). Repository variable APPLY_MODE: pipeline (default) | manual.
@@ -56,8 +56,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' || (vars.PIPELINE_MODE == 'staged' && (
         (github.event_name == 'issues' && github.event.issue.state == 'open' &&
-         ((contains(github.event.issue.labels.*.name, 'intake') && !contains(github.event.issue.labels.*.name, 'onboarding:approved')) ||
-          contains(github.event.issue.labels.*.name, 'deployment-request'))) ||
+         contains(github.event.issue.labels.*.name, 'intake') && !contains(github.event.issue.labels.*.name, 'onboarding:approved')) ||
         (github.event_name == 'pull_request' && github.event.pull_request.merged == true &&
          (startsWith(github.event.pull_request.head.ref, 'intake/') || startsWith(github.event.pull_request.head.ref, 'deploy/')))))
     runs-on: ubuntu-latest
@@ -86,10 +85,11 @@ jobs:
             *)            stages="${STAGES// /}" ;;
           esac
           s=",$stages,"
-          # Which kind of request: a model onboarding or a dedicated deployment (from the request's labels).
-          labels=$(gh issue view "$ISSUE" -R "$GITHUB_REPOSITORY" --json labels,author)
-          if jq -e '[.labels[].name] | index("deployment-request")' <<<"$labels" >/dev/null; then kind=deployment; else kind=model; fi
-          requester=$(jq -r .author.login <<<"$labels")
+          # Which kind of request: the form's "What do you need?" (a request made before that question existed is a
+          # new model).
+          req=$(gh issue view "$ISSUE" -R "$GITHUB_REPOSITORY" --json body,author)
+          if jq -r .body <<<"$req" | awk '/^### What do you need\?/{f=1;next} /^### /{f=0} f' | grep -q "Dedicated capacity"; then kind=deployment; else kind=model; fi
+          requester=$(jq -r .author.login <<<"$req")
           commit=""; before=""
           if [[ $s == *,approval,* || $s == *,deployment,* ]]; then
             [ -n "$PR" ] || { echo "::error::approval and deployment need the request's pull request."; exit 1; }

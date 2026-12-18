@@ -1,4 +1,5 @@
-"""Dedicated deployment request: the "Dedicated deployment request" issue form -> a deployment file and its pull request.
+"""Dedicated capacity request: the model onboarding request form with "What do you need?" = dedicated capacity of a
+model already on the platform -> a deployment file and its pull request.
 
   deployment_request.py check              reads the request (ISSUE_BODY); prints JSON: complete, errors, model, name,
                                            project, folder, file
@@ -19,11 +20,14 @@ import yaml
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ACCOUNTS = os.path.join(ROOT, "gateway", "foundry-accounts")
+# The onboarding form's fields that a dedicated capacity request uses (the "new model only" fields stay empty).
 LABELS = {
-    "Model": "model", "Project": "project", "Deployment name": "name", "Deployment type": "sku",
-    "Capacity (thousand tokens per minute)": "capacity", "Why the project needs its own capacity": "reason",
+    "What do you need?": "request_type", "Model name": "model", "Requesting project(s)": "project",
+    "Dedicated deployment name (dedicated capacity only)": "name", "Deployment type (dedicated capacity only)": "sku",
+    "Capacity requested (thousand tokens per minute)": "capacity", "Business use case": "reason",
 }
-REQUIRED = list(LABELS.values())
+DEDICATED = "Dedicated capacity of a model already on the platform"
+REQUIRED = [k for k in LABELS.values() if k != "request_type"]
 PLACEHOLDERS = {"_No response_", "None"}
 SKUS = ["GlobalStandard", "DataZoneStandard", "Standard"]
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,62}$")
@@ -72,12 +76,16 @@ def check(fields):
     for k in REQUIRED:
         if not fields.get(k):
             errors.append(f"**{label[k]}** is empty.")
+    if fields.get("request_type") != DEDICATED:
+        errors.append("**What do you need?** isn't \"Dedicated capacity of a model already on the platform\".")
     model = fields.get("model", "").lower()
     name = fields.get("name", "").lower()
     project = fields.get("project", "").lower()
+    if "," in project or " " in project.strip():
+        errors.append("**Requesting project(s)**: dedicated capacity belongs to one project; name only that one.")
     folder = model_folder(model) if model else None
     if model and not folder:
-        errors.append(f"**Model** `{model}` isn't on the platform. Ask for it with a model onboarding request first.")
+        errors.append(f"**Model name** `{model}` isn't on the platform. Ask for it first as a new model (same form, \"New model on the platform\").")
     elif folder:
         m = load(os.path.join(folder, "model.yaml"))
         state = ((load(os.path.join(folder, "governance.yaml")).get("lifecycle") or {}).get("state")
@@ -89,16 +97,16 @@ def check(fields):
             errors.append(f"`{model}` is {state or 'not onboarded'}, not validated: a project gets its own capacity of a "
                           "model only once the model is validated.")
         if name and NAME_RE.match(name) and name in taken_names(folder.split(os.sep)[-3]):
-            errors.append(f"**Deployment name** `{name}` is already used by a model or deployment: choose another.")
+            errors.append(f"**Dedicated deployment name** `{name}` is already used by a model or deployment: choose another.")
     if name and not NAME_RE.match(name):
-        errors.append(f"**Deployment name** `{name}`: lowercase letters, digits, dots and hyphens, at most 63 characters.")
+        errors.append(f"**Dedicated deployment name** `{name}`: lowercase letters, digits, dots and hyphens, at most 63 characters.")
     if project and not PROJECT_RE.match(project):
-        errors.append(f"**Project** `{project}`: lowercase letters, digits and hyphens.")
+        errors.append(f"**Requesting project(s)** `{project}`: lowercase letters, digits and hyphens.")
     if fields.get("sku") and fields["sku"] not in SKUS:
         errors.append(f"**Deployment type** `{fields['sku']}` isn't one of {', '.join(SKUS)}.")
     cap = fields.get("capacity", "")
     if cap and not (cap.isdigit() and int(cap) > 0):
-        errors.append(f"**Capacity** `{cap}`: a whole number of thousand tokens per minute, above 0 (100 = 100,000 TPM).")
+        errors.append(f"**Capacity requested** `{cap}`: a whole number of thousand tokens per minute, above 0 (100 = 100,000 TPM).")
     rel = os.path.relpath(folder, ROOT) if folder else ""
     return {"complete": not errors, "errors": errors, "model": model, "name": name, "project": project,
             "folder": rel, "file": f"{rel}/deployments/{name}.yaml" if rel and name else ""}

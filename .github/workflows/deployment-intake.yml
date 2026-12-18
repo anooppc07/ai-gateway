@@ -1,4 +1,5 @@
-# Intake stage for a dedicated deployment request (the "Dedicated deployment request" issue form): checks the request
+# Intake stage for a dedicated capacity request (the model onboarding request form, "What do you need?" = dedicated
+# capacity of a model already on the platform): checks the request
 # (scripts/deployment_request.py: validated model, project, unique name, deployment type, capacity), writes
 # models/<model>/deployments/<name>.yaml on a branch and opens the pull request; the AI platform reviews it (the
 # approval). Called by the parent pipeline model-pipeline; by hand to re-run a request.
@@ -59,7 +60,7 @@ jobs:
         run: |
           gh issue view "$ISSUE_NUMBER" --json body,author,state,labels > issue.json
           [ "$(jq -r .state issue.json)" = OPEN ] || { echo "::error::#$ISSUE_NUMBER isn't open"; exit 1; }
-          jq -e '[.labels[].name] | index("deployment-request")' issue.json >/dev/null || { echo "::error::#$ISSUE_NUMBER isn't a deployment request"; exit 1; }
+          jq -e '[.labels[].name] | index("intake")' issue.json >/dev/null || { echo "::error::#$ISSUE_NUMBER isn't an onboarding request"; exit 1; }
           { echo "ISSUE_BODY<<__REQUEST_BODY__"; jq -r .body issue.json; echo "__REQUEST_BODY__"; } >> "$GITHUB_ENV"
           echo "REQUESTER=$(jq -r .author.login issue.json)" >> "$GITHUB_ENV"
           echo "requester=$(jq -r .author.login issue.json)" >> "$GITHUB_OUTPUT"
