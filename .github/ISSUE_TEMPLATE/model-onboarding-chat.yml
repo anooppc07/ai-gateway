@@ -1,9 +1,8 @@
-# Onboarding request, chat model from the Foundry catalog.
-# One of three forms (chat, embedding, connected or trained); each asks only what applies to its kind of model. The
-# labels are the ones scripts/intake.py and scripts/deployment_request.py read ("### <label>" in the request): keep
-# them identical across the forms. model-pipeline (or model-intake) checks the request and opens the pull request;
-# reviewing it is the approval.
-name: Onboard a chat model (Foundry catalog)
+# Onboarding request: chat model from the Foundry catalog. One of four forms (chat, embedding, connected, team-trained); each asks only what
+# applies to its kind of model. The labels are the ones scripts/intake.py and scripts/deployment_request.py read
+# ("### <label>" in the request): keep them identical across the forms (built from one list: the original form).
+# The provider isn't asked: the intake derives it from the form and the hosting.
+name: 1. Chat model (Foundry catalog)
 description: A chat or reasoning model from the Microsoft Foundry catalog, such as gpt-5.4-mini.
 title: 'Onboard model: <model name>'
 labels:
@@ -12,17 +11,16 @@ body:
 - type: markdown
   attributes:
     value: |-
-      Fill in every field. The platform checks the request and opens a pull request; model risk and the AI platform
-      approve it (not you). Nothing reaches Azure until it is merged.
+      **Chat model from the Foundry catalog** (general-purpose or reasoning).
 
-      A **chat model from the Foundry catalog** (general-purpose or reasoning). For an embedding model, or one
-      hosted outside the platform's Foundry account (Databricks, Google, a team's own), use the other forms.
+      Fill in every field shown. The platform checks the request and opens a pull request; model risk and the AI
+      platform approve it (not you). Nothing reaches Azure until it is merged.
 
       **Already on the platform?** Ask for the same model and version with your project: your project gets its own
-      deployment of it, with the capacity you ask for (no new onboarding).
+      deployment of it, with the capacity you ask for.
 
-      **After raising it:** a field is changed by editing the request's text (the form isn't shown again). Type the
-      option exactly as offered.
+      **After raising it:** answers are changed by editing the request's text (the form isn't shown again); type an
+      option exactly as it was offered.
 - type: input
   id: model_name
   attributes:
@@ -37,17 +35,6 @@ body:
     label: Model version
     description: The exact version to pin (for example 2026-03-17). "latest" or an empty version is refused.
     placeholder: '2026-03-17'
-  validations:
-    required: true
-- type: dropdown
-  id: provider
-  attributes:
-    label: Provider
-    options:
-    - Azure OpenAI (Foundry Models sold by Azure)
-    default: 0
-    description: 'Foundry catalog models are sold by Azure. Another provider: use the "Connected or team-trained model"
-      form.'
   validations:
     required: true
 - type: dropdown
