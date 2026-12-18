@@ -152,6 +152,13 @@ resource "terraform_data" "dedicated_definitions" {
       condition     = alltrue([for n, d in local.dedicated : contains(["validated", "retiring"], local.models[d.model].governance.lifecycle.state)])
       error_message = "Dedicated deployments only for validated (or retiring) models: ${join(", ", [for n, d in local.dedicated : "${n} (${d.model}: ${local.models[d.model].governance.lifecycle.state})" if !contains(["validated", "retiring"], local.models[d.model].governance.lifecycle.state)])}."
     }
+    precondition {
+      # A request that chose evaluators the model wasn't validated on has an extra evaluation pack
+      # (gateway/model-evals/deployments/<name>.yaml): its deployment is created only with the record of a passed
+      # evaluation of that pack ('evaluation', written by model-evaluation when it passes).
+      condition     = alltrue([for n, d in local.dedicated : !fileexists("${local.evals_dir}/deployments/${n}.yaml") || can(regex("^records/", try(d.evaluation, "")))])
+      error_message = "A dedicated deployment with an extra evaluation pack needs 'evaluation': the record of its passed evaluation (records/...): ${join(", ", [for n, d in local.dedicated : n if fileexists("${local.evals_dir}/deployments/${n}.yaml") && !can(regex("^records/", try(d.evaluation, "")))])}."
+    }
   }
 }
 

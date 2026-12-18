@@ -15,6 +15,11 @@
 # Started by hand, or by itself after the deploy that onboards a model with a pack (the intake writes the pack when the
 # request names the model it replaces; model risk approves it in the onboarding pull request).
 #
+# For a project's own deployment of a validated model (deployment-intake, request input): the extra evaluators the
+# request chose, in the pack given, against the model's shared deployment. No status change and no validation pull
+# request; on a pass, the deployment file is added to the request's pull request (this run's branch) with the record;
+# on a fail, the request says why and nothing is deployed.
+#
 # After the merge, the deployment writes the decision record and the registry shows the model as validated; each
 # project repository finds out from the registry (it opens its own adoption issues).
 name: model-evaluation
@@ -29,6 +34,14 @@ on:
         description: "Re-check only: evaluate, keep the record and record it in Foundry; no status updates and no validation pull request"
         type: boolean
         default: false
+      pack:
+        description: "Another pack than gateway/model-evals/<candidate>.yaml (a deployment request's extra evaluators)"
+        required: false
+        default: ""
+      request:
+        description: "Deployment request (issue) whose extra evaluators this is: run on its branch deploy/<issue>-<name>"
+        required: false
+        default: ""
   # By itself: after a deploy on main that onboarded a model with an evaluation pack (written by the intake when the
   # request names the model it replaces). Only models that deploy added: a failed candidate isn't re-run on every
   # later deploy (re-run it by hand).
@@ -103,12 +116,13 @@ jobs:
     runs-on: ubuntu-latest
     environment: model-dev
     env:
-      PACK: gateway/model-evals/${{ matrix.candidate }}.yaml
+      PACK: ${{ inputs.pack || format('gateway/model-evals/{0}.yaml', matrix.candidate) }}
+      REQUEST: ${{ inputs.request }}
       EVAL_JUDGE_MODEL: ${{ vars.EVAL_JUDGE_MODEL || 'gpt-5.1' }}
       RECORDS_STORAGE_ACCOUNT: ${{ vars.RECORDS_STORAGE_ACCOUNT }}
       RECORDS_CONTAINER: ${{ vars.RECORDS_CONTAINER }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      EVAL_RECHECK: ${{ inputs.recheck && 'true' || 'false' }}
+      EVAL_RECHECK: ${{ (inputs.recheck || inputs.request != '') && 'true' || 'false' }}
       PYTHONUNBUFFERED: "1"   # stream the evaluation's progress to the log as it runs
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -123,7 +137,7 @@ jobs:
       - name: Evaluate the candidate against the model it would replace
         id: run
         run: |
-          [ "${{ inputs.recheck }}" = "true" ] || python scripts/onboarding_status.py model "${{ matrix.candidate }}" evaluating "against $(python3 -c "import yaml;print(yaml.safe_load(open('$PACK')).get('baseline') or 'fixed thresholds')" 2>/dev/null)" "$RUN_URL" || echo "::warning::onboarding status not updated"
+          [ "$EVAL_RECHECK" = "true" ] || python scripts/onboarding_status.py model "${{ matrix.candidate }}" evaluating "against $(python3 -c "import yaml;print(yaml.safe_load(open('$PACK')).get('baseline') or 'fixed thresholds')" 2>/dev/null)" "$RUN_URL" || echo "::warning::onboarding status not updated"
           [ -f "$PACK" ] || { echo "::error::No evaluation pack $PACK"; exit 1; }
           rc=0; python scripts/model_eval.py run "$PACK" "$RUNNER_TEMP/evaluation.json" || rc=$?
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
@@ -143,11 +157,51 @@ jobs:
           echo "::error::The evaluation failed (see the summary). The candidate stays onboarded; no validation is proposed. The result is kept as evidence."
           exit 1
       - name: Tell the request that the evaluation failed
-        if: failure() && inputs.recheck != true
+        if: failure() && env.EVAL_RECHECK != 'true'
         run: |
           python scripts/onboarding_status.py model "${{ matrix.candidate }}" failed "see the run summary for the scores${{ steps.record.outputs.blob && format('; evidence records/{0}', steps.record.outputs.blob) || '' }}" "$RUN_URL" || true
+          # Projects waiting to get their own deployment of this model (deployment-intake) are told too.
+          gh issue list --state open --label deployment:waiting-validation --json number,body --limit 200 > waiting.json || exit 0
+          for n in $(python3 scripts/deployment_request.py matching "${{ matrix.candidate }}" < waiting.json); do
+            gh issue comment "$n" --body "### Own deployment of an existing model: the model's evaluation failed
+          \`${{ matrix.candidate }}\` didn't pass its platform evaluation ($RUN_URL), so it can't be deployed for this project now. This request keeps waiting in case the model is evaluated again; close it if you no longer need it." || true
+          done
+      - name: Deployment request — extra evaluators failed
+        if: failure() && env.REQUEST != ''
+        run: |
+          gh label create deployment:evaluation-failed --force --color d93f0b --description "The extra evaluators failed: nothing is deployed" >/dev/null
+          gh issue edit "$REQUEST" --remove-label deployment:evaluating --add-label deployment:evaluation-failed || true
+          gh issue comment "$REQUEST" --body "### Own deployment: the extra evaluation failed
+          \`${{ matrix.candidate }}\` didn't pass the evaluators this request chose, so no deployment is created. Scores: $RUN_URL${{ steps.record.outputs.blob && format(' (evidence records/{0})', steps.record.outputs.blob) || '' }}.
+
+          **Next:** talk to model risk about the result, or edit this request (for example the default evaluation) to try again." || true
+      - name: Deployment request — add the deployment file with the record
+        if: env.REQUEST != ''
+        run: |
+          gh issue view "$REQUEST" --json body,author > issue.json
+          export ISSUE_NUMBER="$REQUEST" REQUESTER="$(jq -r .author.login issue.json)" ISSUE_BODY="$(jq -r .body issue.json)"
+          python scripts/deployment_request.py check > result.json
+          file=$(jq -r .file result.json)
+          [ "$(jq -r .pack result.json)" = "$PACK" ] || { echo "::error::The request changed: its pack is no longer $PACK. Its intake starts a new evaluation."; exit 1; }
+          python scripts/deployment_request.py render "$RUNNER_TEMP/deployment.yaml" "records/${{ steps.record.outputs.blob }}"
+          git config user.name "model-evaluation"; git config user.email "model-evaluation@users.noreply.github.com"
+          git fetch -q origin "$GITHUB_REF_NAME"; git checkout -q -B "$GITHUB_REF_NAME" FETCH_HEAD
+          cmp -s "$PACK" <(git show "${{ needs.select.outputs.ref }}:$PACK") || { echo "::error::The pack on the branch changed since this run started."; exit 1; }
+          mkdir -p "$(dirname "$file")"; cp "$RUNNER_TEMP/deployment.yaml" "$file"; git add "$file"
+          git diff --cached --quiet || git commit -q -m "Extra evaluation passed: add $(basename "$file" .yaml) (request #$REQUEST)" -m "Evidence: records/${{ steps.record.outputs.blob }}"
+          git push -q origin "$GITHUB_REF_NAME"
+          gh workflow run ci.yml --ref "$GITHUB_REF_NAME"
+          gh workflow run model-platform-deployment.yml --ref "$GITHUB_REF_NAME" -f plan_only=true
+          gh label create deployment:in-review --force --color 1d76db --description "Pull request open. Next: the approvers review it" >/dev/null
+          gh issue edit "$REQUEST" --remove-label deployment:evaluating --add-label deployment:in-review
+          pr=$(gh pr list --head "$GITHUB_REF_NAME" --state open --json url --jq '.[0].url')
+          gh issue comment "$REQUEST" --body "### Own deployment: the extra evaluation passed
+          Evidence: \`records/${{ steps.record.outputs.blob }}\` ($RUN_URL). The deployment file is now in the pull request: $pr
+
+          **Next:** model risk reviews the extra evaluation and the AI platform the capacity, there."
+          echo "Deployment file added to $pr" >> "$GITHUB_STEP_SUMMARY"
       - name: Propose validation (pull request for model risk)
-        if: inputs.recheck != true
+        if: env.EVAL_RECHECK != 'true'
         run: |
           model=${{ matrix.candidate }}
           branch="validate/$model-run${{ github.run_id }}"

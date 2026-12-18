@@ -55,3 +55,28 @@ run "refuses_a_model_not_yet_validated" {
 
   expect_failures = [terraform_data.dedicated_definitions]
 }
+
+run "refuses_extra_evaluators_without_a_passed_evaluation" {
+  command = plan
+
+  variables {
+    definitions_dir = "tests/fixtures/dedicated-ok"
+    evals_dir       = "tests/fixtures/evals-extra"
+  }
+
+  expect_failures = [terraform_data.dedicated_definitions]
+}
+
+run "deploys_once_the_extra_evaluation_passed" {
+  command = plan
+
+  variables {
+    definitions_dir = "tests/fixtures/dedicated-evaluated"
+    evals_dir       = "tests/fixtures/evals-extra"
+  }
+
+  assert {
+    condition     = azurerm_cognitive_deployment.dedicated["gpt-test-credit"].sku[0].capacity == 200
+    error_message = "With the record of its passed extra evaluation, the deployment is created."
+  }
+}

@@ -1,6 +1,7 @@
 locals {
   repo_root    = "${path.module}/../../.."
   accounts_dir = var.definitions_dir != "" ? var.definitions_dir : "${local.repo_root}/gateway/foundry-accounts"
+  evals_dir    = var.evals_dir != "" ? var.evals_dir : "${local.repo_root}/gateway/model-evals"
   # The environment's coordinates, from the platform variables (GitHub environment variables).
   env = {
     gateway = {

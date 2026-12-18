@@ -1,0 +1,6 @@
+# An extra evaluation pack for gpt-test-credit (fixture: its contents aren't read by Terraform, only its presence).
+candidate: gpt-test
+pack_version: 1
+evaluators:
+  protected_material:
+    floor: 1.0

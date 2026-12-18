@@ -231,13 +231,16 @@ def evaluation(oai, pack):
     tc = criteria(pack)
     # The key names the candidate, baseline and pack version too: without them every chat evaluation with the same
     # evaluators landed in the first one created (named after another model).
+    # A pack with a label (the extra evaluation of a deployment request) gets its own evaluation, named after it.
+    title = pack.get("label") or "platform evaluation"
     key = hashlib.sha256(json.dumps([tc, ITEM_SCHEMA, "model-target", pack["candidate"], baseline_label(pack),
-                                     str(pack["pack_version"])], sort_keys=True).encode()).hexdigest()[:12]
+                                     str(pack["pack_version"])] + ([title] if pack.get("label") else []),
+                                    sort_keys=True).encode()).hexdigest()[:12]
     for e in oai.evals.list(limit=100):
         if (e.metadata or {}).get("model_eval_key") == key:
             return e
     return oai.evals.create(
-        name=f"platform evaluation: {pack['candidate']} vs {baseline_label(pack)} (pack v{pack['pack_version']})",
+        name=f"{title}: {pack['candidate']} vs {baseline_label(pack)} (pack v{pack['pack_version']})",
         metadata={"model_eval_key": key, "candidate": pack["candidate"], "baseline": baseline_label(pack),
                   "pack_version": str(pack["pack_version"]), "judge": pack["judge"], "pipeline": "ai-gateway model-evaluation"},
         data_source_config={"type": "custom", "include_sample_schema": True, "item_schema": ITEM_SCHEMA},

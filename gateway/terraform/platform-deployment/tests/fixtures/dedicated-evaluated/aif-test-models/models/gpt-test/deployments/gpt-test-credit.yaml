@@ -1,0 +1,6 @@
+# A dedicated deployment: project credit-assist's own capacity of gpt-test.
+name: gpt-test-credit
+project: credit-assist
+sku: GlobalStandard
+capacity: 200
+evaluation: records/dev/evaluations/gpt-test/20261218T000000Z-run1.json
