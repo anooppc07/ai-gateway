@@ -1,7 +1,7 @@
 """Smoke test for model platform deployment, run after terraform apply.
 
   model_smoke.py models                 every model in the gateway registry: deployment healthy, backend registered,
-                                        kill switch state; then every dedicated deployment (deploy-meta-*) the same way
+                                        kill switch state
 
 Everything is read from Azure (the registry from APIM named values model-meta-*), not from Git: the test proves what
 is live. A project's access to its models is tested by the project repository's onboarding pipeline.
@@ -95,38 +95,8 @@ def smoke_models(env):
         if dep_state != "Succeeded" or be_state != "registered" or not ks_ok:
             failed.append(name)
     summary("\n".join(rows))
-    failed += smoke_dedicated(env, values)
     if failed:
         sys.exit(f"Smoke test failed for: {', '.join(failed)}")
-
-
-def smoke_dedicated(env, values):
-    """Dedicated deployments (deploy-meta-*): one project's own capacity of a model. Deployment healthy with the
-    registered capacity, backend registered, kill switch active or suspended (a retired model is blocked by the model's
-    own kill switch)."""
-    ded = {json.loads(v)["name"]: json.loads(v) for n, v in values.items() if n.startswith("deploy-meta-")}
-    if not ded:
-        return []
-    failed = []
-    rows = ["| Dedicated deployment | Model | Project | Deployment | Capacity (TPM) | Backend | Kill switch |",
-            "|---|---|---|---|---|---|---|"]
-    sub = env["gateway"]["subscription_id"]
-    for name, d in sorted(ded.items()):
-        acct = glob.glob(os.path.join(ROOT, "gateway", "foundry-accounts", d["account"], "account.yaml"))
-        rg = yaml.safe_load(open(acct[0], encoding="utf-8"))["resource_group"] if acct else env["gateway"]["resource_group"]
-        dep = arm_get(f"/subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.CognitiveServices/accounts/"
-                      f"{d['account']}/deployments/{name}", "2025-06-01")
-        body = dep.json() if dep.status_code == 200 else {}
-        dep_state = body.get("properties", {}).get("provisioningState") if body else f"HTTP {dep.status_code}"
-        live_tpm = (body.get("sku") or {}).get("capacity", 0) * 1000 if body else 0
-        be = arm_get(f"{apim_path(env)}/backends/{d['backend_id']}", "2024-05-01")
-        be_state = "registered" if be.status_code == 200 else f"HTTP {be.status_code}"
-        ks = values.get(d["kill_switch"], "missing")
-        rows.append(f"| {name} | {d['model']} | {d['project']} | {dep_state} | {live_tpm} (registered {d['capacity_tpm']}) | {be_state} | {ks} |")
-        if dep_state != "Succeeded" or live_tpm != d["capacity_tpm"] or be_state != "registered" or ks not in ("active", "suspended"):
-            failed.append(name)
-    summary("\n".join(rows))
-    return failed
 
 
 if __name__ == "__main__":

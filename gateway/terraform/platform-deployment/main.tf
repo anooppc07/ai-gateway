@@ -201,7 +201,7 @@ resource "azurerm_api_management_backend" "model" {
 }
 
 ## Dedicated deployments: the same model and version as the model's shared deployment, pinned the same way, with the
-## model's guardrail, and the owning project's capacity. Their own backend (the hosting account's endpoint).
+## model's guardrail, and the requesting project's capacity (tokens per minute).
 
 resource "azurerm_cognitive_deployment" "dedicated" {
   for_each = local.dedicated
@@ -223,51 +223,6 @@ resource "azurerm_cognitive_deployment" "dedicated" {
   }
 
   depends_on = [terraform_data.dedicated_definitions]
-}
-
-resource "azurerm_api_management_backend" "dedicated" {
-  for_each = local.dedicated
-
-  name                = each.value.backend_id
-  api_management_name = data.azurerm_api_management.this.name
-  resource_group_name = data.azurerm_api_management.this.resource_group_name
-  protocol            = "http"
-  url                 = "${trimsuffix(data.azurerm_cognitive_account.hosting[each.value.account].endpoint, "/")}/openai"
-  description         = "Dedicated deployment ${each.key} of model ${each.value.model} for project ${each.value.project}, in ${each.value.account}"
-
-  depends_on = [azurerm_cognitive_deployment.dedicated]
-}
-
-resource "azurerm_api_management_named_value" "dedicated_registry" {
-  for_each = local.dedicated_registry
-
-  name                = "deploy-meta-${local.dedicated[each.key].key}"
-  display_name        = "deploy-meta-${local.dedicated[each.key].key}"
-  api_management_name = data.azurerm_api_management.this.name
-  resource_group_name = data.azurerm_api_management.this.resource_group_name
-  value               = jsonencode(each.value)
-  secret              = false
-  tags                = ["model-registry", "dedicated"]
-
-  depends_on = [azurerm_api_management_backend.dedicated]
-}
-
-# Per deployment, under the model's own kill switch (which stops all of the model's deployments).
-resource "azurerm_api_management_named_value" "dedicated_kill_switch" {
-  for_each = local.dedicated
-
-  name                = "ks-deploy-${each.value.key}"
-  display_name        = "ks-deploy-${each.value.key}"
-  api_management_name = data.azurerm_api_management.this.name
-  resource_group_name = data.azurerm_api_management.this.resource_group_name
-  value               = "active"
-  secret              = false
-  tags                = ["kill-switch", "deployment"]
-
-  lifecycle {
-    # After creation the value belongs to operations, as for the model's kill switch.
-    ignore_changes = [value]
-  }
 }
 
 ## Connected models: an external OpenAI-compatible endpoint (Azure Databricks Model Serving, Google Gemini, other).

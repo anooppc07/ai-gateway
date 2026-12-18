@@ -1,6 +1,5 @@
 # Plan test with mocked providers: a dedicated deployment (models/<model>/deployments/<name>.yaml) becomes a deployment
-# of the same model and version with the project's capacity, a backend, a registry entry deploy-meta-<name> and a kill
-# switch; a model that isn't validated can't have one. Fixture definitions in tests/fixtures/, no Azure access.
+# of the same model and version with the project's capacity; a model that isn't validated can't have one. Fixture definitions in tests/fixtures/, no Azure access.
 variables {
   environment          = "dev"
   apim_subscription_id = "00000000-0000-0000-0000-000000000000"
@@ -44,26 +43,6 @@ run "dedicated_deployment" {
   assert {
     condition     = azurerm_cognitive_deployment.model["gpt-test"].sku[0].capacity == 50
     error_message = "The model's shared deployment keeps its own capacity."
-  }
-  assert {
-    condition     = jsondecode(azurerm_api_management_named_value.dedicated_registry["gpt-test-credit"].value).project == "credit-assist"
-    error_message = "The registry entry should name the owning project."
-  }
-  assert {
-    condition     = jsondecode(azurerm_api_management_named_value.dedicated_registry["gpt-test-credit"].value).capacity_tpm == 200000
-    error_message = "Registry capacity should be capacity x 1000 TPM."
-  }
-  assert {
-    condition     = jsondecode(azurerm_api_management_named_value.registry["gpt-test"].value).dedicated["gpt-test-credit"] == "credit-assist"
-    error_message = "The model's registry entry should list its dedicated deployments."
-  }
-  assert {
-    condition     = azurerm_api_management_named_value.dedicated_kill_switch["gpt-test-credit"].name == "ks-deploy-gpt-test-credit" && azurerm_api_management_named_value.dedicated_kill_switch["gpt-test-credit"].value == "active"
-    error_message = "Each dedicated deployment gets its own kill switch, active."
-  }
-  assert {
-    condition     = strcontains(azurerm_api_management_api.catalog.description, "| gpt-test-credit | gpt-test | credit-assist | 200000 |")
-    error_message = "The model catalog should list dedicated deployments."
   }
 }
 

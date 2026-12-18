@@ -144,7 +144,7 @@ deployment** of it: the same model and version, with its own capacity. No new ev
 | | |
 |---|---|
 | Model | `{r['model']}` |
-| Project | `{r['project']}`: only this project can use this deployment |
+| Project | `{r['project']}` |
 | Deployment | `{r['name']}`, {r['sku']} (the model's deployment type) |
 | Capacity | {int(fields.get('capacity') or 0) * 1000:,} tokens per minute, from the subscription's quota for this model |
 | Requested by | @{requester} in #{issue} |
@@ -155,7 +155,7 @@ deployment** of it: the same model and version, with its own capacity. No new ev
 the hosting account's region (if not, the deployment fails at the merge). The plan on this pull request shows the
 deployment to be created.
 
-**What merging does:** the deployment, its gateway backend, its registry entry and its kill switch are created.
+**What merging does:** the deployment is created in the hosting account with this capacity.
 
 Closes #{issue}
 """
