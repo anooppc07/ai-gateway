@@ -144,4 +144,4 @@ jobs:
           else
             msg="**Deployment failed** ($RESULT). ${RUN_URL:+[Deployment]($RUN_URL) · }[Run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
           fi
-          gh issue comment "$REQUEST" --body "$msg"
+          gh issue comment "$REQUEST" -R "$GITHUB_REPOSITORY" --body "$msg"
