@@ -83,8 +83,11 @@ def pull_request(repo, sha):
 
 
 def digest(folder):
+    """SHA-256 of every file in the model's folder, its projects' own deployments (deployments/) included."""
     out = {}
-    for f in sorted(glob.glob(os.path.join(ROOT, folder, "*"))):
+    for f in sorted(glob.glob(os.path.join(ROOT, folder, "**", "*"), recursive=True)):
+        if not os.path.isfile(f):
+            continue
         with open(f, "rb") as fh:
             out[os.path.relpath(f, ROOT)] = hashlib.sha256(fh.read()).hexdigest()
     return out
@@ -121,6 +124,12 @@ def build(out_dir):
             event = f"lifecycle {old_state or '(none)'} -> {state}"
         else:
             event = "changed"
+            # Only projects' own deployments changed: say which (added, changed or removed).
+            changed = sh("git", "diff", "--name-status", before, sha, "--", folder).splitlines() if before and set(before) != {"0"} else []
+            own = [c.split("\t") for c in changed if c.split("\t")[-1].startswith(f"{folder}/deployments/")]
+            if own and len(own) == len(changed):
+                kinds = {"A": "added", "M": "changed", "D": "removed"}
+                event = "own deployment " + ", ".join(f"{kinds.get(c[0][0], c[0])} {os.path.basename(c[-1])[:-5]}" for c in own)
         record = {
             "schema": "model-decision-record/1",
             "event": event,
