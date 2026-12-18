@@ -1,24 +1,26 @@
-# Stage: apply. After an approval stage: merges the approved definition pull request, then deploys that exact commit
-# with the existing model-platform-deployment (deployment, backend, kill switch, registry entry, catalog, smoke test,
+# Stage: apply. After the onboarding approval (the merged, reviewed pull request): deploys the merged commit with the
+# existing model-platform-deployment (deployment locked, backend, kill switch, registry entry, catalog, smoke test,
 # decision records) and waits for its result. The stage fails if the deployment fails.
 #
-#   apply_mode pipeline   merge, deploy, wait (default)
-#   apply_mode manual     merge, then hand over: the request gets the commit, the Terraform folder and the commands for
-#                         the deployment team; nothing is deployed by the pipeline (a verify stage follows later)
+#   apply_mode pipeline   the merge to main starts model-platform-deployment (push); this stage follows that run, and
+#                         starts it by hand only if no run for the commit appears (default)
+#   apply_mode manual     nothing is deployed by the pipeline: the request gets the commit, the Terraform folder and the
+#                         commands for the deployment team (a verify stage follows in a later delivery)
 #
-# Merging: main's branch rules require a reviewed pull request. The approval of record here is the approval stage, so
-# the merge uses the token in the MERGE_TOKEN secret (a GitHub App on the branch rules' bypass list); without it, the
-# workflow's own token is used, which works only where the rules let it merge. A merge by the workflow's own token
-# doesn't start the push deployment, so this stage starts the deployment itself when no push-triggered run appears.
+# No merging and no special token here: the pull request was merged by a person, under main's branch protection.
 name: stage-apply
 
 on:
   workflow_call:
     inputs:
-      pr:
-        description: "Definition pull request to merge"
+      commit:
+        description: "The merged commit on main"
         type: string
         required: true
+      before:
+        description: "main before the merge (decision records for the changes since)"
+        type: string
+        default: ""
       request:
         description: "Request issue number (progress is posted there)"
         type: string
@@ -27,26 +29,19 @@ on:
         description: "pipeline | manual"
         type: string
         default: pipeline
-      approver:
-        description: "Who approved (from the approval stage), for the merge message"
-        type: string
-        default: ""
-    secrets:
-      MERGE_TOKEN:
-        required: false
     outputs:
-      commit:
-        description: "The merged commit on main"
-        value: ${{ jobs.merge.outputs.commit }}
       deployment_run:
         description: "URL of the deployment run (pipeline mode)"
         value: ${{ jobs.deploy.outputs.run_url }}
   # By hand, to test the stage on its own.
   workflow_dispatch:
     inputs:
-      pr:
-        description: "Definition pull request to merge"
+      commit:
+        description: "The merged commit on main"
         required: true
+      before:
+        description: "main before the merge (optional)"
+        required: false
       request:
         description: "Request issue number (optional)"
         required: false
@@ -58,48 +53,16 @@ on:
         options: [pipeline, manual]
 
 permissions:
-  contents: write        # merge
-  pull-requests: write
+  contents: read
   issues: write
-  actions: write         # start and follow the deployment run
+  actions: write         # start (if needed) and follow the deployment run
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  merge:
-    runs-on: ubuntu-latest
-    outputs:
-      commit: ${{ steps.merge.outputs.commit }}
-      before: ${{ steps.merge.outputs.before }}
-    env:
-      GH_TOKEN: ${{ secrets.MERGE_TOKEN || github.token }}
-      PR: ${{ inputs.pr }}
-      APPROVER: ${{ inputs.approver }}
-    steps:
-      - name: Merge the approved pull request
-        id: merge
-        run: |
-          pr=$(gh pr view "$PR" -R "$GITHUB_REPOSITORY" --json state,baseRefName,headRefOid,title,mergeCommit)
-          state=$(jq -r .state <<<"$pr"); base=$(jq -r .baseRefName <<<"$pr")
-          before=$(gh api "repos/$GITHUB_REPOSITORY/commits/$base" --jq .sha)
-          if [ "$state" = "MERGED" ]; then
-            commit=$(jq -r .mergeCommit.oid <<<"$pr")
-            echo "Pull request #$PR is already merged ($commit)."
-          else
-            [ "$state" = "OPEN" ] || { echo "::error::Pull request #$PR is $state."; exit 1; }
-            # Merge exactly the head that was approved: a later push to the branch makes this fail.
-            gh pr merge "$PR" -R "$GITHUB_REPOSITORY" --merge --match-head-commit "$(jq -r .headRefOid <<<"$pr")" \
-              --body "Approved${APPROVER:+ by @$APPROVER} at the onboarding approval gate (run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
-            commit=$(gh pr view "$PR" -R "$GITHUB_REPOSITORY" --json mergeCommit --jq .mergeCommit.oid)
-          fi
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
-          echo "before=$before" >> "$GITHUB_OUTPUT"
-          echo "Merged #$PR into $base as \`$commit\`." >> "$GITHUB_STEP_SUMMARY"
-
   deploy:
-    needs: merge
     if: inputs.apply_mode != 'manual'
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -107,24 +70,24 @@ jobs:
       run_url: ${{ steps.follow.outputs.run_url }}
     env:
       GH_TOKEN: ${{ github.token }}
-      COMMIT: ${{ needs.merge.outputs.commit }}
-      BEFORE: ${{ needs.merge.outputs.before }}
+      COMMIT: ${{ inputs.commit }}
+      BEFORE: ${{ inputs.before }}
     steps:
-      - name: Deploy that commit and wait
+      - name: Deploy the merged commit and wait
         id: follow
         run: |
-          find_run() {   # a model-platform-deployment run on main for the merged commit, started after the merge
-            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/model-platform-deployment.yml/runs?branch=main&head_sha=$COMMIT&per_page=5" \
+          find_run() {   # a model-platform-deployment run on main for the merged commit (not a plan-only pull request run)
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/model-platform-deployment.yml/runs?branch=main&head_sha=$COMMIT&per_page=10" \
               --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")][0].id // empty'
           }
-          # A merge by a GitHub App starts the push deployment; give it a minute to appear.
+          # The merge started the push deployment; give it a minute to appear.
           for i in 1 2 3 4 5 6; do run=$(find_run); [ -n "$run" ] && break; sleep 10; done
           if [ -z "$run" ]; then
-            echo "No push-triggered deployment for $COMMIT: starting it."
-            gh workflow run model-platform-deployment.yml -R "$GITHUB_REPOSITORY" --ref main -f records_since="$BEFORE"
+            echo "No deployment run for $COMMIT: starting it."
+            gh workflow run model-platform-deployment.yml -R "$GITHUB_REPOSITORY" --ref main ${BEFORE:+-f records_since="$BEFORE"}
             for i in $(seq 1 18); do sleep 10; run=$(find_run); [ -n "$run" ] && break; done
           fi
-          [ -n "$run" ] || { echo "::error::The deployment run for $COMMIT didn't start."; exit 1; }
+          [ -n "$run" ] || { echo "::error::No deployment run for $COMMIT."; exit 1; }
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run"
           echo "run_url=$url" >> "$GITHUB_OUTPUT"
           echo "Deployment run: $url"
@@ -134,16 +97,15 @@ jobs:
             sleep 30
           done
           conclusion=${s#completed }
-          echo "Deployment: [$conclusion]($url)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Deployment of \`${COMMIT:0:7}\`: [$conclusion]($url)" >> "$GITHUB_STEP_SUMMARY"
           [ "$conclusion" = "success" ] || { echo "::error::Deployment $conclusion: $url"; exit 1; }
 
   handover:
-    needs: merge
     if: inputs.apply_mode == 'manual'
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
-      COMMIT: ${{ needs.merge.outputs.commit }}
+      COMMIT: ${{ inputs.commit }}
       REQUEST: ${{ inputs.request }}
     steps:
       - name: Hand over to the deployment team
@@ -166,23 +128,20 @@ jobs:
           [ -z "$REQUEST" ] || gh issue comment "$REQUEST" --body "$body"
 
   report:
-    needs: [merge, deploy, handover]
-    if: always() && inputs.request != ''
+    needs: deploy
+    if: always() && inputs.request != '' && inputs.apply_mode != 'manual'
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
       REQUEST: ${{ inputs.request }}
-      MERGE: ${{ needs.merge.result }}
-      DEPLOY: ${{ needs.deploy.result }}
+      RESULT: ${{ needs.deploy.result }}
       RUN_URL: ${{ needs.deploy.outputs.run_url }}
-      MODE: ${{ inputs.apply_mode }}
     steps:
       - name: Post the result on the request
-        if: env.MODE != 'manual'
         run: |
-          if [ "$MERGE" = "success" ] && [ "$DEPLOY" = "success" ]; then
-            msg="**Applied:** merged and deployed (locked: no project can use it until it's validated). [Deployment]($RUN_URL)"
+          if [ "$RESULT" = success ]; then
+            msg="**Applied:** deployed locked (no project can use it until it's validated). [Deployment]($RUN_URL)"
           else
-            msg="**Apply failed** (merge: $MERGE, deployment: $DEPLOY). ${RUN_URL:+[Deployment]($RUN_URL) · }[Run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
+            msg="**Apply failed** ($RESULT). ${RUN_URL:+[Deployment]($RUN_URL) · }[Run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
           fi
           gh issue comment "$REQUEST" --body "$msg"

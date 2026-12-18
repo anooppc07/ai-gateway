@@ -15,8 +15,8 @@
 # reports it back on the request, for a requester who doesn't follow pull requests.
 #
 # Staged pipeline (repository variable PIPELINE_MODE=staged): the parent pipeline model-pipeline calls this workflow as
-# its onboarding stage, and its approval stage is the approval of record (the pull request still carries the change).
-# Requests then don't start this workflow directly. Without that variable, nothing changes.
+# its onboarding stage; the pull request review is still the onboarding approval. Requests then don't start this
+# workflow directly. Without that variable, nothing changes.
 #
 # Nothing reaches Azure here: the pull request goes through ci and a plan like any change. No stored token: the
 # workflow's own short-lived token opens the pull request. Such a pull request doesn't start other workflows, so this
@@ -37,10 +37,6 @@ on:
         description: "Branch the pull request targets"
         type: string
         default: main
-      staged:
-        description: "Called by the staged pipeline: approval is its approval stage"
-        type: boolean
-        default: true
     outputs:
       complete:
         description: "true when the request passed the check and the pull request is open"
@@ -96,7 +92,6 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       ISSUE_BODY: ${{ github.event.issue.body }}
       ISSUE_NUMBER: ${{ inputs.issue || github.event.issue.number }}
-      STAGED: ${{ inputs.staged == true }}
       REQUESTER: ${{ github.event.issue.user.login }}
       BASE: ${{ inputs.base || 'main' }}
     steps:
@@ -144,9 +139,6 @@ jobs:
           python scripts/intake.py pack "$RUNNER_TEMP/pack.yaml"   # every request: the type's default or the chosen evaluators
           packfile="gateway/model-evals/$model.yaml"
           python scripts/intake.py summary > pr.md
-          if [ "$STAGED" = true ]; then
-            printf '\n> **Staged pipeline:** the approval of record is the onboarding approval gate of the model pipeline run, not a review here. After approval the pipeline merges this pull request.\n' >> pr.md
-          fi
           git config user.name "model-intake"; git config user.email "model-intake@users.noreply.github.com"
           # Each version of the request is a new commit on top of the last one, never a rewrite, so reviewers see
           # only what changed ("Changes since your last review") and the history of the request stays on the branch.
@@ -211,11 +203,7 @@ jobs:
             echo
             echo "The check passed for model \`$model\`, tier $tier. Pull request $what: $url"
             echo
-            if [ "$STAGED" = true ]; then
-              echo "**Next:** model risk and the AI platform approve it at the onboarding approval gate of the model pipeline run. You'll see their decision here. To change the request, edit this issue; the pull request follows and the approval is asked again."
-            else
-              echo "**Next:** model risk and the AI platform review it there (GitHub has asked them). They approve, ask for changes, or reject. You'll see their decision here. To change the request, edit this issue; the pull request follows."
-            fi
+            echo "**Next:** model risk and the AI platform review it there (GitHub has asked them). They approve, ask for changes, or reject. You'll see their decision here. To change the request, edit this issue; the pull request follows."
           } > comment.md
           echo "Pull request: $url" >> "$GITHUB_STEP_SUMMARY"
 
