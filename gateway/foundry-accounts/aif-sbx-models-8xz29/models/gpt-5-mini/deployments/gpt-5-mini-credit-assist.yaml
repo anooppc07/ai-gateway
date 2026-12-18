@@ -1,0 +1,5 @@
+# credit-assist's own deployment of gpt-5-mini (request #91). The AI platform approves the capacity in the pull request.
+name: gpt-5-mini-credit-assist
+project: credit-assist
+sku: GlobalStandard
+capacity: 10
