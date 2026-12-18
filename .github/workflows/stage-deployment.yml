@@ -1,6 +1,6 @@
-# Stage: apply. After the onboarding approval (the merged, reviewed pull request): deploys the merged commit with the
-# existing model-platform-deployment (deployment locked, backend, kill switch, registry entry, catalog, smoke test,
-# decision records) and waits for its result. The stage fails if the deployment fails.
+# Stage: deployment. After an approval (the merged, reviewed pull request of a new model or of a dedicated
+# deployment): deploys the merged commit with the existing model-platform-deployment (deployments, backends, kill
+# switches, registry entries, catalog, smoke test, decision records) and waits for its result. The stage fails if the deployment fails.
 #
 #   apply_mode pipeline   the merge to main starts model-platform-deployment (push); this stage follows that run, and
 #                         starts it by hand only if no run for the commit appears (default)
@@ -8,7 +8,7 @@
 #                         commands for the deployment team (a verify stage follows in a later delivery)
 #
 # No merging and no special token here: the pull request was merged by a person, under main's branch protection.
-name: stage-apply
+name: stage-deployment
 
 on:
   workflow_call:
@@ -140,8 +140,8 @@ jobs:
       - name: Post the result on the request
         run: |
           if [ "$RESULT" = success ]; then
-            msg="**Applied:** deployed locked (no project can use it until it's validated). [Deployment]($RUN_URL)"
+            msg="**Deployed.** [Deployment run]($RUN_URL)"
           else
-            msg="**Apply failed** ($RESULT). ${RUN_URL:+[Deployment]($RUN_URL) · }[Run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
+            msg="**Deployment failed** ($RESULT). ${RUN_URL:+[Deployment]($RUN_URL) · }[Run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
           fi
           gh issue comment "$REQUEST" --body "$msg"

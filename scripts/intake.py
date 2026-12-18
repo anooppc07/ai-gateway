@@ -103,6 +103,7 @@ SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 PLACEHOLDERS = {"_No response_", "_no response_"}
 PROFILES_FILE = os.path.join(ROOT, "gateway", "model-evals", "profiles.yaml")
 CHOOSE = "Choose evaluators (below)"
+SAFETY_CHOOSABLE = ("protected_material", "indirect_attack")   # chosen on the form; every answer must pass them
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TEMPLATES = os.path.join(ROOT, "gateway", "model-evals", "templates")
 PROFILES = {"general-purpose": "openai", "reasoning": "openai", "embedding": "embeddings",
@@ -160,12 +161,41 @@ def lifecycle_state(name):
         return ((yaml.safe_load(fh) or {}).get("lifecycle") or {}).get("state")
 
 
+def live_version_of(fields):
+    """Another version of a catalog model already on the platform: the gateway name of the version in use (its folder
+    is the model name) and that version, else (None, None)."""
+    name = fields.get("model_name", "").lower()
+    if not name or (fields.get("source") or CATALOG) != CATALOG:
+        return None, None
+    found = glob.glob(os.path.join(ACCOUNTS, "*", "models", name, "model.yaml"))
+    if len(found) != 1:
+        return None, None
+    with open(found[0], encoding="utf-8") as fh:
+        m = (yaml.safe_load(fh) or {}).get("model") or {}
+    live, asked = str(m.get("version", "")), fields.get("model_version", "")
+    if asked and live and asked != live and str(m.get("name", "")).lower() == name:
+        return name, live
+    return None, None
+
+
+def gateway_name(fields):
+    """The gateway name: the model name; for another version of a model already on the platform, <model>-<version>,
+    so both versions can be on the platform at once (the new one is evaluated against the one in use)."""
+    name = fields.get("model_name", "").lower()
+    current, _ = live_version_of(fields)
+    return f"{name}-{fields['model_version'].lower()}" if current else name
+
+
 def baseline_of(fields):
-    """The model the candidate is compared with: the one it replaces, else its type's reference model (when that is in
-    use), else none: the first model of a type, judged on fixed thresholds."""
+    """The model the candidate is compared with: the one it replaces, else the version of the same model in use (a new
+    version), else its type's reference model (when that is in use), else none: the first model of a type, judged on
+    fixed thresholds."""
     rep = fields.get("replaces", "").lower()
     if rep:
         return rep
+    current, _ = live_version_of(fields)
+    if current and lifecycle_state(current) in ("validated", "retiring"):
+        return current
     ref = ((eval_profiles().get("profiles") or {}).get(fields.get("profile")) or {}).get("reference_model")
     return ref if ref and lifecycle_state(ref) in ("validated", "retiring") else None
 
@@ -346,7 +376,7 @@ def candidate_identity(fields, name):
                 (fields.get("provider_model") or "").lower(), fields.get("model_version", ""))
     if hosting == FINE_TUNED:
         return ("adopted", (fields.get("deployment_name") or "").lower())
-    return ("catalog", name, fields.get("model_version", ""))
+    return ("catalog", fields.get("model_name", "").lower() or name, fields.get("model_version", ""))
 
 
 def open_requests(name, issue):
@@ -399,9 +429,11 @@ def check(fields):
     for label, key in LABELS.items():
         if key not in OPTIONAL and not fields.get(key):
             errors.append(f"**{label}** is empty.")
-    name = fields.get("model_name", "").lower()
+    name = gateway_name(fields)
+    current, live = live_version_of(fields)
     if name and not NAME_RE.match(name):
-        errors.append(f"**Model name** `{name}`: lowercase letters, digits, dots and hyphens only.")
+        errors.append(f"**Model name** `{name}`: lowercase letters, digits, dots and hyphens only (at most 63 "
+                      "characters, with the version for a new version of a model on the platform).")
     version = fields.get("model_version", "")
     if version and (version.lower() == "latest" or not VERSION_RE.match(version)):
         errors.append(f"**Model version** `{version}` must be an exact version (for example 2026-03-17), not latest.")
@@ -465,7 +497,8 @@ def check(fields):
     if not account:
         errors.append("No single hosting account for the dev stage was found (platform setup).")
     elif name and os.path.isdir(os.path.join(ACCOUNTS, account, "models", name)):
-        errors.append(f"Model `{name}` is already onboarded in `{account}`: a new version is a change to its model.yaml.")
+        errors.append(f"Model `{name}` is already onboarded in `{account}` at this version: ask for it in your project. "
+                      "For capacity of your project's own, the staged pipeline (model-pipeline) gives it its own deployment.")
     tier_n = tier.split()[1] if tier.startswith("Tier ") and len(tier.split()) > 1 else ""
     # Stage labels: where the request is, and who acts next.
     labels = ["intake", "intake:refused" if refused else ("intake:ready-for-review" if not errors else "intake:needs-info")]
@@ -474,7 +507,9 @@ def check(fields):
     if fields.get("profile") in PROFILES:
         labels.append(f"profile:{fields['profile']}")
     return {"complete": not errors, "refused": refused, "errors": errors, "labels": labels, "fields": fields,
-            "model": name, "tier": tier_n, "account": account}
+            "model": name, "tier": tier_n, "account": account,
+            # A new version of a model on the platform: onboarded beside the version in use, under its own name.
+            "new_version_of": current, "live_version": live}
 
 
 def render(fields, issue, out_dir, requester):
@@ -491,7 +526,7 @@ def render(fields, issue, out_dir, requester):
         "purpose": "serving",
         "profile": fields["profile"],
         "owner": fields["owner"].lstrip("@"),
-        "model": {"format": "OpenAI", "name": name, "version": fields["model_version"]},
+        "model": {"format": "OpenAI", "name": fields["model_name"].lower(), "version": fields["model_version"]},
         "deployment": {"name": name, "sku": "GlobalStandard", "capacity": int(fields["capacity"]),
                        "version_upgrade": "NoAutoUpgrade", "existing": False},
         "source": "platform",
@@ -622,7 +657,7 @@ def build_pack(fields):
         # Safety evaluators always run, whatever was chosen, and every answer must pass them.
         safety = eval_profiles().get("safety") or []
         hard = list(pk.get("hard_stops") or [])
-        for e in safety + [e for e in ("protected_material", "indirect_attack") if e in pk["evaluators"]]:
+        for e in safety + [e for e in SAFETY_CHOOSABLE if e in pk["evaluators"]]:
             pk["evaluators"][e] = {"floor": 1.0}
             if e not in hard:
                 hard.append(e)
@@ -649,6 +684,14 @@ def pack(fields, issue, out_file):
     print(out_file)
 
 
+def new_version_note(r):
+    if not r.get("new_version_of"):
+        return ""
+    return (f"\n**A new version of `{r['new_version_of']}`** (in use at version {r['live_version']}). It is onboarded beside "
+            f"it under its own gateway name, `{r['model']}`, and evaluated against it. Projects keep using "
+            f"`{r['new_version_of']}` until they adopt the new version.\n")
+
+
 def summary(fields, issue, requester):
     """Pull request description: what the approvers decide, in plain language, before any file."""
     r = check(fields)
@@ -656,7 +699,7 @@ def summary(fields, issue, requester):
     return f"""## What you are approving
 
 Onboarding model **{r['model']}** (version {fields['model_version']}, {fields['provider']}), requested by @{requester} in #{issue}.
-
+{new_version_note(r)}
 | | |
 |---|---|
 | Business use case | {one_line(fields['use_case'])} |

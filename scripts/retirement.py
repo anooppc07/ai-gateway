@@ -7,8 +7,8 @@
   retirement.py due
         prints the retiring models whose date has come
   retirement.py retire <model> <out.md>
-        sets that model's lifecycle to retired and writes the pull request description, listing the projects that
-        still use it
+        sets that model's lifecycle to retired, removes its dedicated deployments (deployments/*.yaml) and writes the
+        pull request description, listing the projects that still use it
 
 Projects that use a model: the gateway's named values model-limit-<project>-<model> (written by each project's
 use-case onboarding), read with the Azure CLI (APIM_SUBSCRIPTION_ID, APIM_RESOURCE_GROUP, APIM_NAME).
@@ -156,6 +156,16 @@ def retire(name, out):
     ret = life.get("retirement") or {}
     gov["lifecycle"] = dict(life, state="retired")
     write_governance(name, gov)
+    # Dedicated deployments (one project's own capacity) end with the model: their files are removed in the same pull
+    # request, so their deployments and gateway entries are deleted at the merge.
+    dedicated = sorted(glob.glob(os.path.join(folder(name), "deployments", "*.yaml")))
+    for f in dedicated:
+        os.remove(f)
+    ded_text = ""
+    if dedicated:
+        names = ", ".join(f"`{os.path.basename(f)[:-5]}`" for f in dedicated)
+        ded_text = (f"\n**Dedicated deployments removed with it:** {names}. Merging deletes them and their gateway "
+                    "entries; their projects move to the replacement's shared or dedicated deployment.\n")
     with open(out, "w", encoding="utf-8") as fh:
         fh.write(f"""## What you are approving: retire {name}
 
@@ -165,7 +175,7 @@ replacement. Reason: {ret.get('reason')}.
 **Projects that still use {name}** (allocations at the gateway):
 
 {users_table(name)}
-
+{ded_text}
 **What merging does:** {name} becomes `retired`. The gateway answers every call to it with **410 Gone** (`MODEL_RETIRED`),
 for every project, and an apply keeps it that way: it is reactivated only by un-retiring it in a pull request. Project
 onboarding then refuses it in `models.allowed`, so each project removes it. The deployment itself is removed later, in

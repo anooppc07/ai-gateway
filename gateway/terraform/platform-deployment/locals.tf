@@ -1,6 +1,7 @@
 locals {
   repo_root    = "${path.module}/../../.."
-  accounts_dir = "${local.repo_root}/gateway/foundry-accounts"
+  accounts_dir = var.definitions_dir != "" ? var.definitions_dir : "${local.repo_root}/gateway/foundry-accounts"
+  evals_dir    = var.evals_dir != "" ? var.evals_dir : "${local.repo_root}/gateway/model-evals"
   # The environment's coordinates, from the platform variables (GitHub environment variables).
   env = {
     gateway = {
@@ -45,6 +46,35 @@ locals {
   connected_models = { for n, m in local.models : n => m if try(m.connected, null) != null }
   # Connected models whose key is held in Key Vault: one secret named value each, read by APIM's identity.
   connected_keys = { for n, m in local.connected_models : n => m if try(m.connected.auth.type, "") == "key-vault" }
+
+  # Dedicated deployments: more deployments of a Foundry-hosted model, each owned by one project, with its own
+  # capacity (models/<model>/deployments/<name>.yaml). Same model and version as the model's shared deployment, so
+  # they inherit its validation: no evaluation of their own; the AI platform approves the capacity. Keyed by
+  # deployment name, unique in the hosting account and on the gateway.
+  dedicated_files = flatten([
+    for n, m in local.foundry_models : [
+      for f in fileset("${local.accounts_dir}/${m.account}/models/${n}/deployments", "*.yaml") : {
+        file  = f
+        model = n
+        def   = yamldecode(file("${local.accounts_dir}/${m.account}/models/${n}/deployments/${f}"))
+      }
+    ]
+  ])
+  dedicated = {
+    for d in local.dedicated_files : trimsuffix(d.file, ".yaml") => merge(d.def, {
+      file    = d.file
+      model   = d.model
+      account = local.models[d.model].account
+    })
+  }
+  # Deployment definitions under a connected model: refused (a connected model has no deployment here).
+  dedicated_misplaced = flatten([
+    for n, m in local.connected_models : [
+      for f in fileset("${local.accounts_dir}/${m.account}/models/${n}/deployments", "*.yaml") : "${n}/${f}"
+    ]
+  ])
+  # SKUs with capacity in tokens per minute (provisioned throughput comes later).
+  dedicated_skus = ["Standard", "GlobalStandard", "DataZoneStandard"]
 
   # Registry entry per model, stored in APIM (named value model-meta-<key>). The model-project-connection stack and
   # every project pipeline read the registry from APIM: it is the single source of truth.

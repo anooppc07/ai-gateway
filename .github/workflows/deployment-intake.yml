@@ -1,0 +1,171 @@
+# Intake stage when an onboarding request names a model already on the platform at the same version: the requesting
+# project gets its own deployment of it. Checks the request (scripts/deployment_request.py), writes the files on a
+# branch and opens the pull request; the approvers review it (the approval). Called by the parent pipeline
+# model-pipeline; by hand to re-run a request.
+#
+#   ready        the deployment file models/<model>/deployments/<model>-<project>.yaml; label deployment:in-review.
+#                ci and a plan-only deployment run on its branch (a pull request opened by the workflow's token doesn't
+#                start them itself)
+#   evaluate     the request chose evaluators the model wasn't validated on: the pull request first holds only their
+#                evaluation pack (gateway/model-evals/deployments/<name>.yaml); model-evaluation runs it on the branch
+#                and, when it passes, adds the deployment file with the record (label deployment:evaluating). An
+#                unchanged pack keeps its passed evaluation when the request is edited.
+#   waiting      the model is on its way to validation: no pull request yet; label deployment:waiting-validation. The
+#                request is checked again when the model's validation pull request is merged (model-pipeline)
+#   needs-info   label deployment:needs-info; one comment says what to fix; an open pull request is closed
+name: deployment-intake
+
+on:
+  workflow_call:
+    inputs:
+      issue:
+        description: "Request issue number"
+        type: string
+        required: true
+    outputs:
+      complete:
+        value: ${{ jobs.intake.outputs.complete }}
+      pr:
+        value: ${{ jobs.intake.outputs.pr }}
+      requester:
+        value: ${{ jobs.intake.outputs.requester }}
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Request issue number"
+        required: true
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: deployment-intake-${{ inputs.issue }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  intake:
+    runs-on: ubuntu-latest
+    outputs:
+      complete: ${{ steps.check.outputs.complete }}
+      pr: ${{ steps.pr.outputs.pr }}
+      requester: ${{ steps.load.outputs.requester }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ISSUE_NUMBER: ${{ inputs.issue }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Load the request
+        id: load
+        run: |
+          gh issue view "$ISSUE_NUMBER" --json body,author,state,labels > issue.json
+          [ "$(jq -r .state issue.json)" = OPEN ] || { echo "::error::#$ISSUE_NUMBER isn't open"; exit 1; }
+          jq -e '[.labels[].name] | index("intake")' issue.json >/dev/null || { echo "::error::#$ISSUE_NUMBER isn't an onboarding request"; exit 1; }
+          { echo "ISSUE_BODY<<__REQUEST_BODY__"; jq -r .body issue.json; echo "__REQUEST_BODY__"; } >> "$GITHUB_ENV"
+          echo "REQUESTER=$(jq -r .author.login issue.json)" >> "$GITHUB_ENV"
+          echo "WAS_EVALUATING=$(jq -r '[.labels[].name] | index("deployment:evaluating") != null' issue.json)" >> "$GITHUB_ENV"
+          echo "requester=$(jq -r .author.login issue.json)" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/setup
+      - name: Check the request
+        id: check
+        run: |
+          python scripts/deployment_request.py check > result.json
+          for k in status complete name model project file sku pack; do echo "$k=$(jq -r .$k result.json)" >> "$GITHUB_ENV"; done
+          echo "extra=$(jq -r '.extra | join(", ")' result.json)" >> "$GITHUB_ENV"
+          echo "complete=$(jq -r .complete result.json)" >> "$GITHUB_OUTPUT"
+          for l in deployment:needs-info deployment:in-review deployment:evaluating deployment:waiting-validation deployment:evaluation-failed; do
+            gh issue edit "$ISSUE_NUMBER" --remove-label "$l" 2>/dev/null || true
+          done
+      - name: Open or update the pull request
+        id: pr
+        if: env.complete == 'true'
+        run: |
+          branch="deploy/$ISSUE_NUMBER-$name"
+          python scripts/deployment_request.py summary > pr.md
+          git config user.name "deployment-intake"; git config user.email "deployment-intake@users.noreply.github.com"
+          if git fetch -q origin "$branch" 2>/dev/null; then git checkout -q -B "$branch" FETCH_HEAD; else git checkout -q -b "$branch"; fi
+          evaluate=false
+          if [ "$status" = evaluate ]; then
+            # Extra evaluators: their pack first. The deployment file comes with the record of a passed evaluation; an
+            # unchanged pack keeps it (an edit of the capacity or the use case doesn't re-run the evaluation).
+            python scripts/deployment_request.py pack "$RUNNER_TEMP/pack.yaml"
+            kept=""; same=false
+            [ -f "$pack" ] && cmp -s "$RUNNER_TEMP/pack.yaml" "$pack" && same=true
+            if [ "$same" = true ] && [ -f "$file" ]; then
+              kept=$(python3 -c "import yaml,sys;print((yaml.safe_load(open(sys.argv[1])) or {}).get('evaluation') or '')" "$file")
+            fi
+            mkdir -p "$(dirname "$pack")"; cp "$RUNNER_TEMP/pack.yaml" "$pack"; git add "$pack"
+            if [ -n "$kept" ]; then
+              python scripts/deployment_request.py render "$RUNNER_TEMP/deployment.yaml" "$kept"
+              mkdir -p "$(dirname "$file")"; cp "$RUNNER_TEMP/deployment.yaml" "$file"; git add "$file"
+            else
+              [ -f "$file" ] && git rm -q "$file"
+              evaluate=true
+              # The same pack is already being evaluated (the request was edited meanwhile): don't start it twice; the
+              # evaluation writes the deployment file from the request as it is when it passes.
+              [ "$same" = true ] && [ "$WAS_EVALUATING" = true ] && evaluate=running
+            fi
+          else
+            python scripts/deployment_request.py render "$RUNNER_TEMP/deployment.yaml"
+            mkdir -p "$(dirname "$file")"; cp "$RUNNER_TEMP/deployment.yaml" "$file"; git add "$file"
+            [ -f "gateway/model-evals/deployments/$name.yaml" ] && git rm -q "gateway/model-evals/deployments/$name.yaml"
+          fi
+          if git diff --cached --quiet; then echo "Nothing changed."; else
+            git commit -q -m "$project's own deployment of $model: $name (request #$ISSUE_NUMBER)" -m "Requested by @$REQUESTER."
+          fi
+          git push -q -u origin "$branch"
+          pr=$(gh pr list --head "$branch" --state all --json number,state --jq '[.[] | select(.state != "MERGED")][0] // empty')
+          if [ -z "$pr" ]; then
+            url=$(gh pr create --base main --head "$branch" --title "$project's own deployment of $model (#$ISSUE_NUMBER)" --body-file pr.md)
+          else
+            n=$(jq -r .number <<<"$pr"); [ "$(jq -r .state <<<"$pr")" = CLOSED ] && gh pr reopen "$n"
+            gh pr edit "$n" --body-file pr.md; url=$(gh pr view "$n" --json url --jq .url)
+          fi
+          echo "pr=$(gh pr view "$url" --json number --jq .number)" >> "$GITHUB_OUTPUT"
+          gh workflow run ci.yml --ref "$branch"
+          if [ "$evaluate" != false ]; then
+            gh label create deployment:evaluating --force --color 5319e7 --description "Extra evaluators running. Next: the deployment file is added when they pass" >/dev/null
+            gh issue edit "$ISSUE_NUMBER" --add-label deployment:evaluating
+            [ "$evaluate" = true ] && gh workflow run model-evaluation.yml --ref "$branch" -f candidate="$model" -f pack="$pack" -f request="$ISSUE_NUMBER"
+            { echo "<!-- deployment-intake -->"; echo "### Own deployment of an existing model: extra evaluation running"; echo
+              echo "\`$model\` is validated, but not on **$extra**, which this request chose. Only those run now, on the model's own questions. Pull request: $url"; echo
+              echo "**Next:** when they pass, the deployment file is added to the pull request and the approvers review it. If they fail, nothing is deployed and this request says why."; } > comment.md
+          else
+            gh label create deployment:in-review --force --color 1d76db --description "Pull request open. Next: the approvers review it" >/dev/null
+            gh issue edit "$ISSUE_NUMBER" --add-label deployment:in-review
+            gh workflow run model-platform-deployment.yml --ref "$branch" -f plan_only=true
+            { echo "<!-- deployment-intake -->"; echo "### Own deployment of an existing model: in review"; echo
+              echo "\`$model\` is already on the platform, so \`$project\` gets its own deployment of it (\`$name\`). Pull request: $url"; echo
+              echo "**Next:** the approvers review it there. To change the request, edit this issue; the pull request follows."; } > comment.md
+          fi
+      - name: Wait for the model's validation
+        if: env.status == 'waiting'
+        run: |
+          gh label create deployment:waiting-validation --force --color c5def5 --description "Next: the model is validated, then this request continues by itself" >/dev/null
+          gh issue edit "$ISSUE_NUMBER" --add-label deployment:waiting-validation
+          { echo "<!-- deployment-intake -->"; echo "### Own deployment of an existing model: waiting for the model's validation"; echo
+            echo "\`$model\` is on the platform but not validated yet: its evaluation or its approval is in progress. A project gets its own deployment of a model once the model is validated."; echo
+            echo "**Next:** nothing to do. This request continues by itself when \`$model\` is validated. If it isn't (the evaluation fails or model risk rejects it), this request says so."; } > comment.md
+      - name: Close the pull request of a request that's no longer complete
+        if: env.complete != 'true'
+        run: |
+          for n in $(gh pr list --state open --json number,headRefName --jq ".[] | select(.headRefName | startswith(\"deploy/$ISSUE_NUMBER-\")) | .number"); do
+            gh pr close "$n" --comment "Closed: request #$ISSUE_NUMBER no longer passes the check. It reopens when the request is fixed."
+          done
+          [ "$status" = waiting ] && exit 0
+          gh label create deployment:needs-info --force --color fbca04 --description "Next: the requester edits the request" >/dev/null
+          gh issue edit "$ISSUE_NUMBER" --add-label deployment:needs-info
+          { echo "<!-- deployment-intake -->"; echo "### Own deployment of an existing model: needs information"; echo
+            echo "**Next:** the requester edits this request to fix:"; jq -r '.errors[] | "- " + .' result.json; } > comment.md
+      - name: Post the result (one comment, kept up to date)
+        if: always()
+        run: |
+          [ -f comment.md ] || exit 0
+          id=$(gh api "repos/${{ github.repository }}/issues/$ISSUE_NUMBER/comments" --paginate --jq '[.[] | select(.body | startswith("<!-- deployment-intake -->"))][0].id // empty' | head -1)
+          if [ -n "$id" ]; then gh api -X PATCH "repos/${{ github.repository }}/issues/comments/$id" -F body=@comment.md >/dev/null; else gh issue comment "$ISSUE_NUMBER" --body-file comment.md; fi

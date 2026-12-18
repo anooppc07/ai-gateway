@@ -1,0 +1,18 @@
+name: gpt-test
+api: openai
+status: active
+owner: ai-platform-team
+profile: general-purpose
+model:
+  format: OpenAI
+  name: gpt-test
+  version: "2026-01-01"
+deployment:
+  name: gpt-test
+  sku: GlobalStandard
+  capacity: 50
+  version_upgrade: NoAutoUpgrade
+  existing: false
+guardrail: Microsoft.DefaultV2
+docs_file: docs.md
+tests_file: tests.yaml

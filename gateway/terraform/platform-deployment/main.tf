@@ -113,6 +113,55 @@ resource "terraform_data" "model_definitions" {
   }
 }
 
+# Dedicated deployments (models/<model>/deployments/<name>.yaml): one project's own capacity of a validated model.
+resource "terraform_data" "dedicated_definitions" {
+  lifecycle {
+    precondition {
+      condition     = length(local.dedicated_misplaced) == 0
+      error_message = "A connected model has no deployment in the hosting account, so it can't have dedicated deployments: ${join(", ", local.dedicated_misplaced)}."
+    }
+    precondition {
+      condition     = length(local.dedicated) == length(local.dedicated_files)
+      error_message = "Dedicated deployment names must be unique across all models."
+    }
+    precondition {
+      condition = alltrue([for n, d in local.dedicated : (
+        try(d.name, "") == n && can(regex("^[a-z0-9][a-z0-9.-]{0,62}$", n))
+      )])
+      error_message = "A dedicated deployment's 'name' must equal its file name (<name>.yaml): lowercase letters, digits, dots and hyphens, at most 63 characters."
+    }
+    precondition {
+      # Foundry deployment names are unique in a hosting account, and a gateway model name can't be reused.
+      condition = alltrue([for n, d in local.dedicated : (
+        !contains(keys(local.models), n) &&
+        !contains([for mn, m in local.foundry_models : m.deployment.name if m.account == d.account], n)
+      )])
+      error_message = "A dedicated deployment can't take the name of a model or of another deployment in its hosting account: ${join(", ", [for n, d in local.dedicated : n if contains(keys(local.models), n) || contains([for mn, m in local.foundry_models : m.deployment.name if m.account == d.account], n)])}."
+    }
+    precondition {
+      condition     = alltrue([for n, d in local.dedicated : can(regex("^[a-z0-9][a-z0-9-]{0,62}$", try(d.project, "")))])
+      error_message = "A dedicated deployment needs 'project': the owning project's name (lowercase letters, digits, hyphens)."
+    }
+    precondition {
+      condition     = alltrue([for n, d in local.dedicated : contains(local.dedicated_skus, try(d.sku, "")) && try(floor(tonumber(d.capacity)) == tonumber(d.capacity) && tonumber(d.capacity) > 0, false)])
+      error_message = "A dedicated deployment needs 'sku' (${join(", ", local.dedicated_skus)}) and 'capacity' in thousands of tokens per minute (a whole number above 0)."
+    }
+    precondition {
+      # A project gets its own capacity of a model only once the model is validated; existing ones stay while the
+      # model is retiring. Retired: remove the deployment files in the retirement pull request.
+      condition     = alltrue([for n, d in local.dedicated : contains(["validated", "retiring"], local.models[d.model].governance.lifecycle.state)])
+      error_message = "Dedicated deployments only for validated (or retiring) models: ${join(", ", [for n, d in local.dedicated : "${n} (${d.model}: ${local.models[d.model].governance.lifecycle.state})" if !contains(["validated", "retiring"], local.models[d.model].governance.lifecycle.state)])}."
+    }
+    precondition {
+      # A request that chose evaluators the model wasn't validated on has an extra evaluation pack
+      # (gateway/model-evals/deployments/<name>.yaml): its deployment is created only with the record of a passed
+      # evaluation of that pack ('evaluation', written by model-evaluation when it passes).
+      condition     = alltrue([for n, d in local.dedicated : !fileexists("${local.evals_dir}/deployments/${n}.yaml") || can(regex("^records/", try(d.evaluation, "")))])
+      error_message = "A dedicated deployment with an extra evaluation pack needs 'evaluation': the record of its passed evaluation (records/...): ${join(", ", [for n, d in local.dedicated : n if fileexists("${local.evals_dir}/deployments/${n}.yaml") && !can(regex("^records/", try(d.evaluation, "")))])}."
+    }
+  }
+}
+
 ## Model deployment in its hosting Foundry account
 
 resource "azurerm_cognitive_deployment" "model" {
@@ -156,6 +205,31 @@ resource "azurerm_api_management_backend" "model" {
   description         = "Model ${each.key}: deployment ${each.value.deployment.name} in ${each.value.account}"
 
   depends_on = [azurerm_cognitive_deployment.model]
+}
+
+## Dedicated deployments: the same model and version as the model's shared deployment, pinned the same way, with the
+## model's guardrail, and the requesting project's capacity (tokens per minute).
+
+resource "azurerm_cognitive_deployment" "dedicated" {
+  for_each = local.dedicated
+
+  name                   = each.key
+  cognitive_account_id   = data.azurerm_cognitive_account.hosting[each.value.account].id
+  rai_policy_name        = local.models[each.value.model].guardrail
+  version_upgrade_option = local.models[each.value.model].deployment.version_upgrade
+
+  model {
+    format  = local.models[each.value.model].model.format
+    name    = local.models[each.value.model].model.name
+    version = local.models[each.value.model].model.version
+  }
+
+  sku {
+    name     = each.value.sku
+    capacity = each.value.capacity
+  }
+
+  depends_on = [terraform_data.dedicated_definitions]
 }
 
 ## Connected models: an external OpenAI-compatible endpoint (Azure Databricks Model Serving, Google Gemini, other).

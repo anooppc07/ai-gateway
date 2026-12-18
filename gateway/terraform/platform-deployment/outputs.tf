@@ -17,3 +17,8 @@ output "eval_projects" {
     }
   }
 }
+
+output "dedicated" {
+  description = "Dedicated deployments: model, project and capacity (thousand tokens per minute)."
+  value       = { for n, d in local.dedicated : n => { model = d.model, project = try(d.project, ""), sku = try(d.sku, ""), capacity = try(d.capacity, 0), evaluation = try(d.evaluation, null) } }
+}

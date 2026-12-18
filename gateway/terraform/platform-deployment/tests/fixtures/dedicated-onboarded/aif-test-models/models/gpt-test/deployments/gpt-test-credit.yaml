@@ -1,0 +1,5 @@
+# A dedicated deployment: project credit-assist's own capacity of gpt-test.
+name: gpt-test-credit
+project: credit-assist
+sku: GlobalStandard
+capacity: 200
