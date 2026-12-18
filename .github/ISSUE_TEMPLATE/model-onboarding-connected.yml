@@ -1,11 +1,10 @@
-# Onboarding request, connected or team-trained model.
-# One of three forms (chat, embedding, connected or trained); each asks only what applies to its kind of model. The
-# labels are the ones scripts/intake.py and scripts/deployment_request.py read ("### <label>" in the request): keep
-# them identical across the forms. model-pipeline (or model-intake) checks the request and opens the pull request;
-# reviewing it is the approval.
-name: Onboard a connected or team-trained model
-description: A provider's model outside the platform's Foundry account (Databricks, Google, other), or one a team trained
-  or fine-tuned.
+# Onboarding request: connected model (a provider's endpoint). One of four forms (chat, embedding, connected, team-trained); each asks only what
+# applies to its kind of model. The labels are the ones scripts/intake.py and scripts/deployment_request.py read
+# ("### <label>" in the request): keep them identical across the forms (built from one list: the original form).
+# The provider isn't asked: the intake derives it from the form and the hosting.
+name: 3. Connected model (a provider's endpoint)
+description: 'A provider''s model called through the gateway: Azure Databricks Model Serving, Google Gemini, or another
+  OpenAI-compatible endpoint.'
 title: 'Onboard model: <model name>'
 labels:
 - intake
@@ -13,23 +12,22 @@ body:
 - type: markdown
   attributes:
     value: |-
-      Fill in every field. The platform checks the request and opens a pull request; model risk and the AI platform
-      approve it (not you). Nothing reaches Azure until it is merged.
+      **Connected model**: it runs on the provider's endpoint, outside the platform's Foundry account, and projects
+      call it through the gateway like any platform model (same kill switch, token limits and content safety).
 
-      A **connected model** (it runs on a provider's or team's endpoint and is called through the gateway), or a
-      **team-trained model** (fine-tuned in the hosting account, or a classic ML model on the team's endpoint).
-      Each section below says which models need it.
+      Fill in every field shown. The platform checks the request and opens a pull request; model risk and the AI
+      platform approve it (not you). Nothing reaches Azure until it is merged.
 
       **Already on the platform?** Ask for the same model and version with your project: your project gets its own
-      deployment of it, with the capacity you ask for (no new onboarding).
+      deployment of it, with the capacity you ask for.
 
-      **After raising it:** a field is changed by editing the request's text (the form isn't shown again). Type the
-      option exactly as offered.
+      **After raising it:** answers are changed by editing the request's text (the form isn't shown again); type an
+      option exactly as it was offered.
 - type: input
   id: model_name
   attributes:
     label: Model name
-    description: The model's name on the platform (for example gemini-2.5-flash, or income-clf-v3).
+    description: The model's name on the platform (for example gemini-2.5-flash).
     placeholder: gemini-2.5-flash
   validations:
     required: true
@@ -37,31 +35,18 @@ body:
   id: model_version
   attributes:
     label: Model version
-    description: The exact version to pin (for example 2026-03-17). "latest" or an empty version is refused.
-    placeholder: '2026-03-17'
-  validations:
-    required: true
-- type: dropdown
-  id: provider
-  attributes:
-    label: Provider
-    options:
-    - Azure OpenAI (Foundry Models sold by Azure)
-    - Azure Databricks
-    - Azure Machine Learning (a team's own model)
-    - Google
-    - Other provider (OpenAI-compatible endpoint)
+    description: The provider's exact version or snapshot (for example 001). An alias the provider can move is refused.
+    placeholder: '001'
   validations:
     required: true
 - type: dropdown
   id: source
   attributes:
     label: Model source
-    description: A third-party provider's model connected through the gateway (for example Google Gemini), or one a team
-      trained or fine-tuned on a separate training platform.
+    description: This form is for third-party models.
     options:
     - Third-party provider (connected)
-    - Trained or fine-tuned by a team
+    default: 0
   validations:
     required: true
 - type: dropdown
@@ -74,15 +59,13 @@ body:
     - general-purpose
     - reasoning
     - embedding
-    - classification
   validations:
     required: true
 - type: input
   id: embedding_dimensions
   attributes:
     label: Embedding dimensions (embedding models only)
-    description: 'The size of the vectors the model returns (for example 1536 for text-embedding-3-small). It is part of
-      the model''s version: indexes built with one size can''t be searched with another. Leave empty for chat models.'
+    description: 'Embedding models only: the size of the vectors the model returns. Leave empty for chat models.'
     placeholder: '1536'
   validations:
     required: false
@@ -120,8 +103,9 @@ body:
   id: evaluation
   attributes:
     label: Evaluation
-    description: 'Chat models: how the model is evaluated before it can be approved for use (safety evaluators always run).
-      Embedding and classic ML models get their own checks: keep the default.'
+    description: 'Chat models: How the model is evaluated before it can be approved for use. The default evaluation of its
+      type is maintained by the platform and model risk. Safety evaluators (violence, sexual, self-harm, hate and unfairness)
+      always run. Embedding models get the embedding checks: keep the default.'
     options:
     - Default evaluation for the model type (recommended)
     - Choose evaluators (below)
@@ -214,30 +198,22 @@ body:
     required: true
 - type: markdown
   attributes:
-    value: '### Hosting'
+    value: |-
+      ### The endpoint
+      A connected model runs outside the platform's Azure boundary: prompts and answers go to the provider. Model risk
+      reviews where the data is processed and the agreement that covers it. Keys are never put here: give the Key Vault
+      secret that holds the key.
 - type: dropdown
   id: hosting
   attributes:
     label: Hosting (connected and trained models)
-    description: 'Where the model runs. A connected endpoint is called through the gateway like any platform model: agents
-      use <connection>/<model>, with the same kill switch, token limits and content safety. Bring Your Own Weights in Foundry
-      (preview) isn''t enabled yet.'
+    description: 'The provider''s endpoint, called through the gateway: agents use <connection>/<model>.'
     options:
-    - Fine-tuned Azure OpenAI model, deployed in the hosting account
     - 'Connected endpoint: Azure Databricks Model Serving'
     - 'Connected endpoint: Google Gemini API or Vertex AI'
     - 'Connected endpoint: other OpenAI-compatible endpoint'
-    - 'Connected endpoint: Azure Machine Learning online endpoint'
-    - Bring Your Own Weights in Foundry (preview)
   validations:
     required: true
-- type: markdown
-  attributes:
-    value: |
-      ### Connected endpoints only
-      A connected model runs outside the platform's Azure boundary: prompts and answers go to the provider. Model risk
-      reviews where the data is processed and the agreement that covers it. Keys are never put here: give the Key Vault
-      secret that holds the key.
 - type: input
   id: endpoint_url
   attributes:
@@ -246,7 +222,7 @@ body:
       or https://generativelanguage.googleapis.com/v1beta/openai. A classic ML model: the endpoint''s scoring URL, for example
       https://<endpoint>.<region>.inference.ml.azure.com/score.'
   validations:
-    required: false
+    required: true
 - type: input
   id: provider_model
   attributes:
@@ -255,7 +231,7 @@ body:
       or the Databricks serving endpoint name). An alias that the provider can move to a newer model is refused. A classic
       ML model on Azure ML: the registered model version the endpoint serves, azureml:<name>:<version>.'
   validations:
-    required: false
+    required: true
 - type: dropdown
   id: endpoint_auth
   attributes:
@@ -264,7 +240,7 @@ body:
     - Managed identity (Microsoft Entra; Azure Databricks, Azure Machine Learning)
     - API key held in Key Vault
   validations:
-    required: false
+    required: true
 - type: input
   id: key_secret
   attributes:
@@ -279,14 +255,14 @@ body:
     label: Where prompts and answers are processed (connected endpoints only)
     description: The provider's region or country, and whether data is retained (for example "EU, no retention").
   validations:
-    required: false
+    required: true
 - type: input
   id: dpa_reference
   attributes:
     label: Data-processing agreement or vendor assessment (connected endpoints only)
     description: The reference model risk checks before approving (contract, DPA or third-party risk assessment ID).
   validations:
-    required: false
+    required: true
 - type: input
   id: provider_retirement
   attributes:
@@ -295,103 +271,4 @@ body:
       platform starts the retirement process 120 days before it. Preview versions aren't accepted.
     placeholder: '2027-06-30'
   validations:
-    required: false
-- type: markdown
-  attributes:
-    value: |
-      ### Trained or fine-tuned models only
-      Leave this section empty for catalog and third-party models. For a trained model, every field is required: the
-      platform onboards the finished model, and the evidence of how it was trained and tested comes with it. The
-      training itself stays on the training platform. Test data is never uploaded here: give an immutable,
-      versioned reference and its SHA-256, which the platform checks before each evaluation run.
-- type: input
-  id: deployment_name
-  attributes:
-    label: Deployment name in the hosting account (trained models only)
-    description: 'For a fine-tuned Azure OpenAI model: its existing deployment, which the pipeline adopts (it isn''t recreated).
-      Leave empty for a trained model on a connected endpoint.'
-    placeholder: ft-claims-classifier
-  validations:
-    required: false
-- type: input
-  id: base_model
-  attributes:
-    label: Base model and version (trained models only)
-    placeholder: gpt-4.1-mini 2025-04-14
-  validations:
-    required: false
-- type: input
-  id: lineage
-  attributes:
-    label: Training lineage reference (trained models only)
-    description: The training run or job that produced the model (link or ID on the training platform).
-  validations:
-    required: false
-- type: input
-  id: evaluation_record
-  attributes:
-    label: Originating evaluation record (trained models only)
-    description: The training team's evaluation of this model version against agreed thresholds (link).
-  validations:
-    required: false
-- type: input
-  id: model_card
-  attributes:
-    label: Model card (trained models only)
-    description: Purpose, training data summary, limitations, known risks (link).
-  validations:
-    required: false
-- type: input
-  id: dataset_uri
-  attributes:
-    label: Evaluation dataset reference (trained models only)
-    description: An immutable, versioned location on the data platform (for example an ADLS path with a version or snapshot).
-  validations:
-    required: false
-- type: input
-  id: dataset_version
-  attributes:
-    label: Evaluation dataset version (trained models only)
-  validations:
-    required: false
-- type: input
-  id: dataset_sha256
-  attributes:
-    label: Evaluation dataset SHA-256 (trained models only)
-    description: 64 hexadecimal characters. A run whose dataset doesn't match this hash is stopped.
-  validations:
-    required: false
-- type: markdown
-  attributes:
-    value: |
-      ### Classic ML models only (model type classification)
-      The hold-out data stays with its owner, shared read-only with the platform's pipeline (Storage Blob Data Reader
-      on the container, or Delta Sharing). The evaluation dataset reference above is its https URL (one CSV file).
-      The endpoint must accept only Microsoft Entra tokens (Azure ML: auth mode aad_token), and the gateway's
-      managed identity needs permission to score on it.
-- type: input
-  id: aml_endpoint
-  attributes:
-    label: Endpoint resource ID (classic ML models only)
-    description: The endpoint's Azure resource ID, so the platform can check which model version it serves, for example
-      /subscriptions/<id>/resourceGroups/<rg>/providers/Microsoft.MachineLearningServices/workspaces/<ws>/onlineEndpoints/<name>
-  validations:
-    required: false
-- type: input
-  id: target_column
-  attributes:
-    label: Target column and positive class (classic ML models only)
-    description: The column the model predicts in the hold-out data, and the class counted as positive, for example "income
-      = >50K".
-    placeholder: income = >50K
-  validations:
-    required: false
-- type: input
-  id: sensitive_features
-  attributes:
-    label: Sensitive features to check fairness on (classic ML models only)
-    description: Columns of the hold-out data, comma-separated; the evaluation compares the model's accuracy across their
-      groups.
-    placeholder: sex, race
-  validations:
-    required: false
+    required: true

@@ -1,9 +1,8 @@
-# Onboarding request, embedding model from the Foundry catalog.
-# One of three forms (chat, embedding, connected or trained); each asks only what applies to its kind of model. The
-# labels are the ones scripts/intake.py and scripts/deployment_request.py read ("### <label>" in the request): keep
-# them identical across the forms. model-pipeline (or model-intake) checks the request and opens the pull request;
-# reviewing it is the approval.
-name: Onboard an embedding model (Foundry catalog)
+# Onboarding request: embedding model from the Foundry catalog. One of four forms (chat, embedding, connected, team-trained); each asks only what
+# applies to its kind of model. The labels are the ones scripts/intake.py and scripts/deployment_request.py read
+# ("### <label>" in the request): keep them identical across the forms (built from one list: the original form).
+# The provider isn't asked: the intake derives it from the form and the hosting.
+name: 2. Embedding model (Foundry catalog)
 description: An embedding model from the Microsoft Foundry catalog, such as text-embedding-3-large.
 title: 'Onboard model: <model name>'
 labels:
@@ -12,17 +11,17 @@ body:
 - type: markdown
   attributes:
     value: |-
-      Fill in every field. The platform checks the request and opens a pull request; model risk and the AI platform
-      approve it (not you). Nothing reaches Azure until it is merged.
-
-      An **embedding model from the Foundry catalog**: it turns text into vectors for search and retrieval. It is
+      **Embedding model from the Foundry catalog**: it turns text into vectors for search and retrieval. It is
       always evaluated with the embedding checks: vector size, retrieval recall, latency and tokens.
 
-      **Already on the platform?** Ask for the same model and version with your project: your project gets its own
-      deployment of it, with the capacity you ask for (no new onboarding).
+      Fill in every field shown. The platform checks the request and opens a pull request; model risk and the AI
+      platform approve it (not you). Nothing reaches Azure until it is merged.
 
-      **After raising it:** a field is changed by editing the request's text (the form isn't shown again). Type the
-      option exactly as offered.
+      **Already on the platform?** Ask for the same model and version with your project: your project gets its own
+      deployment of it, with the capacity you ask for.
+
+      **After raising it:** answers are changed by editing the request's text (the form isn't shown again); type an
+      option exactly as it was offered.
 - type: input
   id: model_name
   attributes:
@@ -40,21 +39,10 @@ body:
   validations:
     required: true
 - type: dropdown
-  id: provider
-  attributes:
-    label: Provider
-    options:
-    - Azure OpenAI (Foundry Models sold by Azure)
-    default: 0
-    description: 'Foundry catalog models are sold by Azure. Another provider: use the "Connected or team-trained model"
-      form.'
-  validations:
-    required: true
-- type: dropdown
   id: profile
   attributes:
     label: Model type
-    description: 'Embedding: evaluated with the embedding checks.'
+    description: Embedding models are evaluated with the embedding checks.
     options:
     - embedding
     default: 0
@@ -64,9 +52,8 @@ body:
   id: embedding_dimensions
   attributes:
     label: Embedding dimensions (embedding models only)
-    description: >-
-      The size of the vectors the model returns (for example 3072 for text-embedding-3-large). It is part of the
-      model's version: indexes built with one size can't be searched with another.
+    description: 'The size of the vectors the model returns (for example 3072 for text-embedding-3-large). It is part of
+      the model''s version: indexes built with one size can''t be searched with another.'
     placeholder: '3072'
   validations:
     required: true

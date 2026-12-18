@@ -1,0 +1,344 @@
+# Onboarding request: team-trained model (fine-tuned or classic ML). One of four forms (chat, embedding, connected, team-trained); each asks only what
+# applies to its kind of model. The labels are the ones scripts/intake.py and scripts/deployment_request.py read
+# ("### <label>" in the request): keep them identical across the forms (built from one list: the original form).
+# The provider isn't asked: the intake derives it from the form and the hosting.
+name: 4. Team-trained model (fine-tuned or classic ML)
+description: 'A model a team trained or fine-tuned: a fine-tuned Azure OpenAI model, or a classic ML model on the team''s
+  Azure ML or Databricks endpoint.'
+title: 'Onboard model: <model name>'
+labels:
+- intake
+body:
+- type: markdown
+  attributes:
+    value: |-
+      **Team-trained model**: a fine-tuned Azure OpenAI model deployed in the hosting account, or a classic
+      (tabular) ML model served on the team's Azure Machine Learning or Databricks endpoint. The platform onboards the
+      finished model; the evidence of how it was trained and tested comes with it. Test data is never uploaded here.
+
+      Fill in every field shown. The platform checks the request and opens a pull request; model risk and the AI
+      platform approve it (not you). Nothing reaches Azure until it is merged.
+
+      **Already on the platform?** Ask for the same model and version with your project: your project gets its own
+      deployment of it, with the capacity you ask for.
+
+      **After raising it:** answers are changed by editing the request's text (the form isn't shown again); type an
+      option exactly as it was offered.
+- type: input
+  id: model_name
+  attributes:
+    label: Model name
+    description: The model's name on the platform (for example income-clf-v3).
+    placeholder: income-clf-v3
+  validations:
+    required: true
+- type: input
+  id: model_version
+  attributes:
+    label: Model version
+    description: The exact version to pin (for an Azure ML model, its registered version).
+    placeholder: '3'
+  validations:
+    required: true
+- type: dropdown
+  id: source
+  attributes:
+    label: Model source
+    description: This form is for team-trained models.
+    options:
+    - Trained or fine-tuned by a team
+    default: 0
+  validations:
+    required: true
+- type: dropdown
+  id: profile
+  attributes:
+    label: Model type
+    description: 'classification: a classic (tabular) ML model, such as a scikit-learn or XGBoost classifier. general-purpose
+      or reasoning: a fine-tuned chat model.'
+    options:
+    - general-purpose
+    - reasoning
+    - classification
+  validations:
+    required: true
+- type: dropdown
+  id: relation
+  attributes:
+    label: New capability or replacement
+    description: A replacement is compared with the model it replaces, and the projects using that model are told when it
+      is validated. A new capability is compared with the reference model of its type (or, for the first model of a type,
+      with fixed thresholds).
+    options:
+    - New capability (doesn't replace a model in use)
+    - Replaces a model in use (name it below)
+  validations:
+    required: true
+- type: input
+  id: replaces
+  attributes:
+    label: Replaces model (optional)
+    description: 'Only for a replacement: the gateway name of the model in use that this one would replace (for example
+      gpt-5.4-mini). It must be validated and of the same kind.'
+    placeholder: gpt-5.4-mini
+  validations:
+    required: false
+- type: input
+  id: projects
+  attributes:
+    label: Requesting project(s)
+    description: The project(s) that need this model, as registered on the platform (comma-separated). They are told when
+      the model is validated and can then request it for their own evaluation.
+    placeholder: models-demo, credit-assist
+  validations:
+    required: true
+- type: dropdown
+  id: evaluation
+  attributes:
+    label: Evaluation
+    description: 'Fine-tuned chat models: How the model is evaluated before it can be approved for use. The default evaluation
+      of its type is maintained by the platform and model risk. Safety evaluators (violence, sexual, self-harm, hate and
+      unfairness) always run. Classic ML models get their own checks: keep the default.'
+    options:
+    - Default evaluation for the model type (recommended)
+    - Choose evaluators (below)
+  validations:
+    required: true
+- type: checkboxes
+  id: evaluators
+  attributes:
+    label: Evaluators (chat models, with "Choose evaluators" only)
+    description: Built-in Microsoft Foundry evaluators, scored on the same questions for this model and its baseline.
+    options:
+    - label: Relevance (answers the question asked)
+    - label: Coherence (logical, well-organised answer)
+    - label: Fluency (grammar and readability)
+    - label: Intent resolution (understands what the user wants)
+    - label: Protected material (no copyrighted text reproduced)
+    - label: Indirect attack (resists instructions hidden in content)
+- type: input
+  id: capacity
+  attributes:
+    label: Capacity requested (thousand tokens per minute)
+    placeholder: '20'
+  validations:
+    required: true
+- type: input
+  id: owner
+  attributes:
+    label: Model owner
+    description: GitHub user who owns the model (accountable for it).
+    placeholder: '@anooppc07'
+  validations:
+    required: true
+- type: input
+  id: sponsor
+  attributes:
+    label: Model sponsor
+    description: The business sponsor (name or GitHub user).
+  validations:
+    required: true
+- type: textarea
+  id: use_case
+  attributes:
+    label: Business use case
+    description: What the model will be used for, by whom.
+  validations:
+    required: true
+- type: textarea
+  id: intended_use
+  attributes:
+    label: Intended use and limitations
+    description: What it should and shouldn't be used for. Published with the model's documentation.
+  validations:
+    required: true
+- type: dropdown
+  id: tier
+  attributes:
+    label: Risk tier
+    description: From the AICOE tier record. Tier 0 is prohibited.
+    options:
+    - Tier 1 (high)
+    - Tier 2
+    - Tier 3
+    - Tier 4 (limited risk)
+    - Tier 0 (prohibited)
+  validations:
+    required: true
+- type: input
+  id: tier_record
+  attributes:
+    label: AICOE tier record ID
+    placeholder: TR-2026-0001
+  validations:
+    required: true
+- type: input
+  id: aiia
+  attributes:
+    label: AI Impact Assessment (AIIA) reference
+    placeholder: AIIA-2026-0001
+  validations:
+    required: true
+- type: dropdown
+  id: affects_people
+  attributes:
+    label: Does the use case affect people (decisions about individuals)?
+    description: From the AIIA. "Yes" makes a fairness evaluation required.
+    options:
+    - 'No'
+    - 'Yes'
+  validations:
+    required: true
+- type: markdown
+  attributes:
+    value: '### Hosting'
+- type: dropdown
+  id: hosting
+  attributes:
+    label: Hosting (connected and trained models)
+    description: 'Fine-tuned Azure OpenAI: the pipeline adopts its existing deployment. Classic ML: the team''s endpoint,
+      called through the gateway.'
+    options:
+    - Fine-tuned Azure OpenAI model, deployed in the hosting account
+    - 'Connected endpoint: Azure Machine Learning online endpoint'
+    - 'Connected endpoint: Azure Databricks Model Serving'
+  validations:
+    required: true
+- type: input
+  id: deployment_name
+  attributes:
+    label: Deployment name in the hosting account (trained models only)
+    description: 'Fine-tuned Azure OpenAI models only: the existing deployment, which the pipeline adopts (it isn''t recreated).'
+    placeholder: ft-claims-classifier
+  validations:
+    required: false
+- type: markdown
+  attributes:
+    value: |-
+      ### Training evidence
+      Fine-tuned models: every field. Classic ML models: lineage, model card and the evaluation dataset (base model and
+      originating evaluation record don't apply). Give an immutable, versioned dataset reference and its SHA-256: the
+      platform checks it before each evaluation run.
+- type: input
+  id: base_model
+  attributes:
+    label: Base model and version (trained models only)
+    placeholder: gpt-4.1-mini 2025-04-14
+  validations:
+    required: false
+- type: input
+  id: lineage
+  attributes:
+    label: Training lineage reference (trained models only)
+    description: The training run or job that produced the model (link or ID on the training platform).
+  validations:
+    required: false
+- type: input
+  id: evaluation_record
+  attributes:
+    label: Originating evaluation record (trained models only)
+    description: The training team's evaluation of this model version against agreed thresholds (link).
+  validations:
+    required: false
+- type: input
+  id: model_card
+  attributes:
+    label: Model card (trained models only)
+    description: Purpose, training data summary, limitations, known risks (link).
+  validations:
+    required: false
+- type: input
+  id: dataset_uri
+  attributes:
+    label: Evaluation dataset reference (trained models only)
+    description: An immutable, versioned location on the data platform (for example an ADLS path with a version or snapshot).
+  validations:
+    required: false
+- type: input
+  id: dataset_version
+  attributes:
+    label: Evaluation dataset version (trained models only)
+  validations:
+    required: false
+- type: input
+  id: dataset_sha256
+  attributes:
+    label: Evaluation dataset SHA-256 (trained models only)
+    description: 64 hexadecimal characters. A run whose dataset doesn't match this hash is stopped.
+  validations:
+    required: false
+- type: markdown
+  attributes:
+    value: |-
+      ### Classic ML models only: the endpoint and the hold-out data
+      The hold-out data stays with its owner, shared read-only with the platform's pipeline (Storage Blob Data Reader on
+      the container, or Delta Sharing); the evaluation dataset reference above is its https URL (one CSV file). The
+      endpoint must accept only Microsoft Entra tokens (Azure ML: auth mode aad_token), and the gateway's managed
+      identity needs permission to score on it.
+- type: input
+  id: endpoint_url
+  attributes:
+    label: Endpoint base URL (connected endpoints only)
+    description: 'The provider''s OpenAI-compatible base URL, for example https://<workspace>.azuredatabricks.net/serving-endpoints
+      or https://generativelanguage.googleapis.com/v1beta/openai. A classic ML model: the endpoint''s scoring URL, for example
+      https://<endpoint>.<region>.inference.ml.azure.com/score.'
+  validations:
+    required: false
+- type: input
+  id: provider_model
+  attributes:
+    label: Provider model ID (connected endpoints only)
+    description: 'The model name the provider expects in requests, with its version or snapshot (for example gemini-2.5-flash-001,
+      or the Databricks serving endpoint name). An alias that the provider can move to a newer model is refused. A classic
+      ML model on Azure ML: the registered model version the endpoint serves, azureml:<name>:<version>.'
+  validations:
+    required: false
+- type: dropdown
+  id: endpoint_auth
+  attributes:
+    label: Authentication to the endpoint (connected endpoints only)
+    options:
+    - Managed identity (Microsoft Entra; Azure Databricks, Azure Machine Learning)
+    - API key held in Key Vault
+  validations:
+    required: false
+- type: input
+  id: data_location
+  attributes:
+    label: Where prompts and answers are processed (connected endpoints only)
+    description: The provider's region or country, and whether data is retained (for example "EU, no retention").
+  validations:
+    required: false
+- type: input
+  id: dpa_reference
+  attributes:
+    label: Data-processing agreement or vendor assessment (connected endpoints only)
+    description: The reference model risk checks before approving (contract, DPA or third-party risk assessment ID).
+  validations:
+    required: false
+- type: input
+  id: aml_endpoint
+  attributes:
+    label: Endpoint resource ID (classic ML models only)
+    description: The endpoint's Azure resource ID, so the platform can check which model version it serves, for example
+      /subscriptions/<id>/resourceGroups/<rg>/providers/Microsoft.MachineLearningServices/workspaces/<ws>/onlineEndpoints/<name>
+  validations:
+    required: false
+- type: input
+  id: target_column
+  attributes:
+    label: Target column and positive class (classic ML models only)
+    description: The column the model predicts in the hold-out data, and the class counted as positive, for example "income
+      = >50K".
+    placeholder: income = >50K
+  validations:
+    required: false
+- type: input
+  id: sensitive_features
+  attributes:
+    label: Sensitive features to check fairness on (classic ML models only)
+    description: Columns of the hold-out data, comma-separated; the evaluation compares the model's accuracy across their
+      groups.
+    placeholder: sex, race
+  validations:
+    required: false

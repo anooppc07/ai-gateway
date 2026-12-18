@@ -11,8 +11,8 @@ the pull request that the approvers review. The pull request review is the appro
   intake.py summary               reads ISSUE_BODY, ISSUE_NUMBER, REQUESTER; prints the pull request description: a
                                   plain-language summary for approvers who don't read YAML
 
-The issue forms are .github/ISSUE_TEMPLATE/model-onboarding-{chat,embedding,connected}.yml, with the same labels.
-GitHub renders each field as "### <label>" followed by the value ("_No response_" when empty).
+The issue forms are .github/ISSUE_TEMPLATE/model-onboarding-{chat,embedding,connected,trained}.yml, with the same
+labels. GitHub renders each field as "### <label>" followed by the value ("_No response_" when empty).
 """
 import datetime
 import glob
@@ -129,7 +129,28 @@ def parse(body):
         # it, so drop it wherever it appears, not only when it's the whole value.
         v = "\n".join(line for line in v.splitlines() if line.strip() not in PLACEHOLDERS).strip()
         out[k] = "" if v in ("", "None") else v
+    if not out.get("provider"):
+        out["provider"] = derived_provider(out)
     return out
+
+
+# The forms don't ask for the provider: it follows from the form (a Foundry catalog model is sold by Azure) and, for
+# connected and trained models, from the hosting chosen. Requests made with the old single form still give it.
+FOUNDRY_PROVIDER = "Azure OpenAI (Foundry Models sold by Azure)"
+HOSTING_PROVIDER = {
+    "Fine-tuned Azure OpenAI model, deployed in the hosting account": FOUNDRY_PROVIDER,
+    "Connected endpoint: Azure Databricks Model Serving": "Azure Databricks",
+    "Connected endpoint: Google Gemini API or Vertex AI": "Google",
+    "Connected endpoint: other OpenAI-compatible endpoint": "Other provider (OpenAI-compatible endpoint)",
+    "Connected endpoint: Azure Machine Learning online endpoint": "Azure Machine Learning (a team's own model)",
+}
+
+
+def derived_provider(fields):
+    hosting = fields.get("hosting", "")
+    if hosting:
+        return HOSTING_PROVIDER.get(hosting, "")
+    return FOUNDRY_PROVIDER if (fields.get("source") or "Platform-provided (Foundry catalog)").startswith("Platform") else ""
 
 
 def label_of(key):
