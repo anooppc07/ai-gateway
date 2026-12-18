@@ -1,0 +1,156 @@
+# Stage: approval. A human gate any parent pipeline can place after any stage (after onboarding today; after evals and
+# governance later). The gate is a GitHub environment with required reviewers: the job doesn't start until one of them
+# approves the run. Set "Prevent self-review" on the environment so whoever started the run can't approve it; this
+# stage also refuses an approval by the requester, in case that setting is off.
+#
+#   approved   outputs who approved, when and their comment; posts it on the request
+#   rejected   the job fails without running, and the parent stops (its later stages don't run)
+#   no answer  GitHub fails the job after 30 days; re-run the failed job to ask again
+#
+# Environments (required reviewers, prevent self-review), one per gate so each gate has its own approvers:
+#   model-approval-onboard     model risk and the AI platform: take the model on
+#   model-approval-validate    model risk: allow projects to use it (with the evals stage)
+name: stage-approval
+
+on:
+  workflow_call:
+    inputs:
+      gate:
+        description: "Gate name: onboard, validate, ..."
+        type: string
+        required: true
+      environment:
+        description: "GitHub environment holding the approvers (default model-approval-<gate>)"
+        type: string
+        default: ""
+      request:
+        description: "Request issue number (the approval is posted there)"
+        type: string
+        default: ""
+      requester:
+        description: "GitHub user who asked (can't approve)"
+        type: string
+        default: ""
+      summary:
+        description: "What is being approved, in Markdown (shown on the run)"
+        type: string
+        default: ""
+    outputs:
+      approver:
+        description: "GitHub user who approved"
+        value: ${{ jobs.record.outputs.approver }}
+      approved_at:
+        description: "When (UTC, ISO 8601)"
+        value: ${{ jobs.record.outputs.approved_at }}
+      comment:
+        description: "The approver's comment"
+        value: ${{ jobs.record.outputs.comment }}
+  # By hand, to test a gate on its own.
+  workflow_dispatch:
+    inputs:
+      gate:
+        description: "Gate name: onboard, validate, ..."
+        required: true
+        default: onboard
+      request:
+        description: "Request issue number (optional)"
+        required: false
+      requester:
+        description: "GitHub user who asked (optional; can't approve)"
+        required: false
+      summary:
+        description: "What is being approved"
+        required: false
+
+permissions:
+  contents: read
+  actions: read     # read the run's approvals
+  issues: write     # post the approval on the request
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  show:
+    # Before the gate: what the approver is looking at, on the run's summary page.
+    runs-on: ubuntu-latest
+    steps:
+      - name: What is being approved
+        env:
+          GATE: ${{ inputs.gate }}
+          SUMMARY: ${{ inputs.summary }}
+          REQUEST: ${{ inputs.request }}
+          REQUESTER: ${{ inputs.requester }}
+        run: |
+          {
+            echo "## Approval: $GATE"
+            [ -n "$REQUEST" ] && echo "Request: #$REQUEST"
+            [ -n "$REQUESTER" ] && echo "Requested by: @$REQUESTER (can't approve)"
+            echo
+            [ -n "$SUMMARY" ] && printf '%s\n' "$SUMMARY"
+            echo
+            echo "Approve or reject with **Review deployments** at the top of this run."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  gate:
+    needs: show
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment != '' && inputs.environment || format('model-approval-{0}', inputs.gate) }}
+    steps:
+      - run: echo "Approved at gate ${{ inputs.gate }}"
+
+  record:
+    needs: gate
+    runs-on: ubuntu-latest
+    outputs:
+      approver: ${{ steps.who.outputs.approver }}
+      approved_at: ${{ steps.who.outputs.approved_at }}
+      comment: ${{ steps.who.outputs.comment }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GATE: ${{ inputs.gate }}
+      ENVIRONMENT: ${{ inputs.environment != '' && inputs.environment || format('model-approval-{0}', inputs.gate) }}
+      REQUEST: ${{ inputs.request }}
+      REQUESTER: ${{ inputs.requester }}
+    steps:
+      - name: Who approved
+        id: who
+        run: |
+          # The run's approvals: the latest approval that covers this gate's environment.
+          a=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" --jq \
+            "[.[] | select(.state == \"approved\") | select(any(.environments[]; .name == \"$ENVIRONMENT\"))] | last // empty")
+          if [ -z "$a" ]; then
+            echo "::error::No approval found for environment $ENVIRONMENT on this run."
+            exit 1
+          fi
+          approver=$(jq -r .user.login <<<"$a")
+          comment=$(jq -r '.comment // ""' <<<"$a" | tr '\n' ' ')
+          approved_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          # Separation of duties, in case "Prevent self-review" is off on the environment.
+          if [ -n "$REQUESTER" ] && [ "${approver,,}" = "${REQUESTER,,}" ]; then
+            echo "::error::@$approver asked for this and can't approve it. Turn on Prevent self-review on $ENVIRONMENT."
+            exit 1
+          fi
+          {
+            echo "approver=$approver"
+            echo "approved_at=$approved_at"
+            echo "comment=$comment"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "## Approved: $GATE"
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Approver | @$approver |"
+            echo "| When (UTC) | $approved_at |"
+            echo "| Environment | $ENVIRONMENT |"
+            echo "| Comment | ${comment:-none} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Post it on the request
+        if: inputs.request != ''
+        env:
+          APPROVER: ${{ steps.who.outputs.approver }}
+          WHEN: ${{ steps.who.outputs.approved_at }}
+          COMMENT: ${{ steps.who.outputs.comment }}
+        run: |
+          gh issue comment "$REQUEST" --body "**Approved: $GATE** by @$APPROVER at $WHEN (UTC)${COMMENT:+: $COMMENT}. [Run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"

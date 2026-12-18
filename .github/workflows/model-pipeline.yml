@@ -1,0 +1,109 @@
+# Model pipeline (parent): the stages of bringing a model onto the platform, run in order. Each stage is its own
+# reusable workflow; a team can run the stages it needs.
+#
+#   onboarding   model-intake.yml     check the request, write the model's definition, open the definition pull
+#                                     request, plan (nothing deployed)
+#   approval     stage-approval.yml   gate "onboard": model risk and the AI platform approve in the run
+#                                     (environment model-approval-onboard; the requester can't approve)
+#   apply        stage-apply.yml      merge the approved pull request; deploy it locked (pipeline) or hand it over to
+#                                     the deployment team (manual)
+#   (next deliveries: evals, approval "validate", governance)
+#
+# In use when the repository variable PIPELINE_MODE is "staged": an onboarding request then starts this pipeline
+# (and not model-intake directly). Editing the request starts it again and cancels the run waiting for approval, so an
+# approval always covers the latest version of the request.
+#
+# Settings: environment model-approval-onboard (required reviewers, prevent self-review); repository variable
+# APPLY_MODE (pipeline | manual, default pipeline); secret MERGE_TOKEN (a GitHub App on main's branch-rule bypass list).
+name: model-pipeline
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Request issue number"
+        required: true
+      stages:
+        description: "Stages to run, in order (comma-separated)"
+        required: true
+        default: onboarding,approval,apply
+      base:
+        description: "Branch the definition pull request targets"
+        required: true
+        default: main
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  actions: write
+  id-token: write
+
+concurrency:
+  group: model-pipeline-${{ github.event.issue.number || inputs.issue }}
+  cancel-in-progress: true   # the latest version of the request wins
+
+jobs:
+  start:
+    # A request starts the pipeline only in staged mode, and only while it's an open intake request.
+    if: >-
+      github.event_name == 'workflow_dispatch' || (vars.PIPELINE_MODE == 'staged' &&
+      contains(github.event.issue.labels.*.name, 'intake') && github.event.issue.state == 'open' &&
+      !contains(github.event.issue.labels.*.name, 'onboarding:approved'))
+    runs-on: ubuntu-latest
+    outputs:
+      issue: ${{ steps.s.outputs.issue }}
+      stages: ${{ steps.s.outputs.stages }}
+      base: ${{ steps.s.outputs.base }}
+    steps:
+      - id: s
+        env:
+          ISSUE: ${{ github.event.issue.number || inputs.issue }}
+          STAGES: ${{ inputs.stages || 'onboarding,approval,apply' }}
+          BASE: ${{ inputs.base || 'main' }}
+        run: |
+          # Stages run in this order; a later stage needs the ones before it.
+          s=",${STAGES// /},"
+          [[ $s == *,apply,* && $s != *,approval,* ]] && { echo "::error::apply needs approval"; exit 1; }
+          [[ $s == *,approval,* && $s != *,onboarding,* ]] && { echo "::error::approval needs onboarding"; exit 1; }
+          { echo "issue=$ISSUE"; echo "stages=$s"; echo "base=$BASE"; } >> "$GITHUB_OUTPUT"
+          echo "Request #$ISSUE · stages: ${STAGES}" >> "$GITHUB_STEP_SUMMARY"
+
+  onboarding:
+    needs: start
+    if: contains(needs.start.outputs.stages, ',onboarding,')
+    uses: ./.github/workflows/model-intake.yml
+    with:
+      issue: ${{ needs.start.outputs.issue }}
+      base: ${{ needs.start.outputs.base }}
+      staged: true
+
+  approval:
+    needs: [start, onboarding]
+    if: contains(needs.start.outputs.stages, ',approval,') && needs.onboarding.outputs.complete == 'true'
+    uses: ./.github/workflows/stage-approval.yml
+    with:
+      gate: onboard
+      request: ${{ needs.start.outputs.issue }}
+      requester: ${{ needs.onboarding.outputs.requester }}
+      summary: |
+        Take model **${{ needs.onboarding.outputs.model }}** onto the platform.
+
+        - Definition pull request: #${{ needs.onboarding.outputs.pr }} (the model's files and its test plan)
+        - Request: #${{ needs.start.outputs.issue }}
+
+        Approving merges the pull request and deploys the model **locked**: no project can use it until it's validated.
+
+  apply:
+    needs: [start, onboarding, approval]
+    if: contains(needs.start.outputs.stages, ',apply,') && needs.approval.result == 'success'
+    uses: ./.github/workflows/stage-apply.yml
+    with:
+      pr: ${{ needs.onboarding.outputs.pr }}
+      request: ${{ needs.start.outputs.issue }}
+      apply_mode: ${{ vars.APPLY_MODE || 'pipeline' }}
+      approver: ${{ needs.approval.outputs.approver }}
+    secrets:
+      MERGE_TOKEN: ${{ secrets.MERGE_TOKEN }}

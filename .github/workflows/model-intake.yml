@@ -14,6 +14,10 @@
 # The decision itself (approve, request changes, reject by closing) happens on the pull request; model-intake-decision
 # reports it back on the request, for a requester who doesn't follow pull requests.
 #
+# Staged pipeline (repository variable PIPELINE_MODE=staged): the parent pipeline model-pipeline calls this workflow as
+# its onboarding stage, and its approval stage is the approval of record (the pull request still carries the change).
+# Requests then don't start this workflow directly. Without that variable, nothing changes.
+#
 # Nothing reaches Azure here: the pull request goes through ci and a plan like any change. No stored token: the
 # workflow's own short-lived token opens the pull request. Such a pull request doesn't start other workflows, so this
 # workflow starts ci and a plan-only model-platform-deployment on its branch.
@@ -22,6 +26,32 @@ name: model-intake
 on:
   issues:
     types: [opened, edited, reopened]
+  # As the onboarding stage of the parent pipeline (model-pipeline).
+  workflow_call:
+    inputs:
+      issue:
+        description: "Request issue number"
+        type: string
+        required: true
+      base:
+        description: "Branch the pull request targets"
+        type: string
+        default: main
+      staged:
+        description: "Called by the staged pipeline: approval is its approval stage"
+        type: boolean
+        default: true
+    outputs:
+      complete:
+        description: "true when the request passed the check and the pull request is open"
+        value: ${{ jobs.intake.outputs.complete }}
+      model:
+        value: ${{ jobs.intake.outputs.model }}
+      pr:
+        description: "The definition pull request number"
+        value: ${{ jobs.intake.outputs.pr }}
+      requester:
+        value: ${{ jobs.intake.outputs.requester }}
   # By hand, to run the intake of a branch under test against an existing request: the pull request targets that
   # branch (issue events always run main's intake and target main).
   workflow_dispatch:
@@ -50,21 +80,29 @@ defaults:
 jobs:
   intake:
     # Open requests only; once the pull request is merged, the request is a record and changes go by pull request.
+    # Started by hand or called by the parent pipeline: inputs.issue is set (a called workflow sees the caller's event).
+    # Started by a request directly: only when the staged pipeline isn't in use (it calls this workflow itself).
     if: >-
-      github.event_name == 'workflow_dispatch' || (
+      inputs.issue != '' || (vars.PIPELINE_MODE != 'staged' &&
       contains(github.event.issue.labels.*.name, 'intake') && github.event.issue.state == 'open' &&
       !contains(github.event.issue.labels.*.name, 'onboarding:approved'))
     runs-on: ubuntu-latest
+    outputs:
+      complete: ${{ steps.check.outputs.complete }}
+      model: ${{ steps.check.outputs.model }}
+      pr: ${{ steps.pr.outputs.pr }}
+      requester: ${{ steps.check.outputs.requester }}
     env:
       GH_TOKEN: ${{ github.token }}
       ISSUE_BODY: ${{ github.event.issue.body }}
-      ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue }}
+      ISSUE_NUMBER: ${{ inputs.issue || github.event.issue.number }}
+      STAGED: ${{ inputs.staged == true }}
       REQUESTER: ${{ github.event.issue.user.login }}
       BASE: ${{ inputs.base || 'main' }}
     steps:
       - uses: actions/checkout@v4
-      - name: Load the request (started by hand)
-        if: github.event_name == 'workflow_dispatch'
+      - name: Load the request (started by hand or by the parent pipeline)
+        if: inputs.issue != ''
         run: |
           gh issue view "$ISSUE_NUMBER" --json body,author,state,labels > issue.json
           [ "$(jq -r .state issue.json)" = OPEN ] || { echo "::error::#$ISSUE_NUMBER isn't open"; exit 1; }
@@ -73,8 +111,10 @@ jobs:
           echo "REQUESTER=$(jq -r .author.login issue.json)" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup
       - name: Check the request
+        id: check
         run: |
           python scripts/intake.py check > result.json
+          { echo "model=$(jq -r .model result.json)"; echo "complete=$(jq -r .complete result.json)"; echo "requester=$REQUESTER"; } >> "$GITHUB_OUTPUT"
           echo "model=$(jq -r .model result.json)" >> "$GITHUB_ENV"
           echo "complete=$(jq -r .complete result.json)" >> "$GITHUB_ENV"
           echo "refused=$(jq -r .refused result.json)" >> "$GITHUB_ENV"
@@ -93,6 +133,7 @@ jobs:
           done
 
       - name: Open or update the pull request
+        id: pr
         if: env.complete == 'true'
         run: |
           branch="intake/$ISSUE_NUMBER-$model"
@@ -103,6 +144,9 @@ jobs:
           python scripts/intake.py pack "$RUNNER_TEMP/pack.yaml"   # every request: the type's default or the chosen evaluators
           packfile="gateway/model-evals/$model.yaml"
           python scripts/intake.py summary > pr.md
+          if [ "$STAGED" = true ]; then
+            printf '\n> **Staged pipeline:** the approval of record is the onboarding approval gate of the model pipeline run, not a review here. After approval the pipeline merges this pull request.\n' >> pr.md
+          fi
           git config user.name "model-intake"; git config user.email "model-intake@users.noreply.github.com"
           # Each version of the request is a new commit on top of the last one, never a rewrite, so reviewers see
           # only what changed ("Changes since your last review") and the history of the request stays on the branch.
@@ -155,6 +199,7 @@ jobs:
               gh pr comment "$n" --body-file change.md
             fi
           fi
+          echo "pr=$(gh pr view "$url" --json number --jq .number)" >> "$GITHUB_OUTPUT"
           gh label create onboarding:in-review --force --color 1d76db --description "Pull request open. Next: model risk and AI platform approve it" >/dev/null
           gh issue edit "$ISSUE_NUMBER" --add-label onboarding:in-review
           gh workflow run ci.yml --ref "$branch"
@@ -166,7 +211,11 @@ jobs:
             echo
             echo "The check passed for model \`$model\`, tier $tier. Pull request $what: $url"
             echo
-            echo "**Next:** model risk and the AI platform review it there (GitHub has asked them). They approve, ask for changes, or reject. You'll see their decision here. To change the request, edit this issue; the pull request follows."
+            if [ "$STAGED" = true ]; then
+              echo "**Next:** model risk and the AI platform approve it at the onboarding approval gate of the model pipeline run. You'll see their decision here. To change the request, edit this issue; the pull request follows and the approval is asked again."
+            else
+              echo "**Next:** model risk and the AI platform review it there (GitHub has asked them). They approve, ask for changes, or reject. You'll see their decision here. To change the request, edit this issue; the pull request follows."
+            fi
           } > comment.md
           echo "Pull request: $url" >> "$GITHUB_STEP_SUMMARY"
 
