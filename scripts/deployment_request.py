@@ -118,10 +118,8 @@ def validated_on(model, profile):
 
 
 def requested_evaluators(fields):
-    """The evaluators the request chose ("Choose evaluators"); the default choice asks for nothing beyond the model's
-    own validation."""
-    if fields.get("evaluation") != intake.CHOOSE:
-        return []
+    """The evaluators ticked on the request; with the default choice none count (check() refuses ticks there, as the
+    model intake does, rather than dropping them)."""
     return intake.chosen_evaluators({"evaluators": fields.get("evaluators", "")})
 
 
@@ -160,6 +158,9 @@ def check(fields):
             errors.append("**Evaluators**: an option isn't recognised; tick only the listed evaluators.")
         elif fields.get("evaluation") == intake.CHOOSE and not picked:
             errors.append("**Evaluation** is \"Choose evaluators\", but no evaluator is ticked.")
+        elif fields.get("evaluation") != intake.CHOOSE and picked:
+            errors.append("**Evaluators** are ticked, but **Evaluation** is the default: choose \"Choose evaluators\" "
+                          "or untick them.")
         elif picked and profile in ("embedding", "classification"):
             errors.append(f"**Evaluation**: {profile} models get their own checks; choose the default evaluation.")
         else:
