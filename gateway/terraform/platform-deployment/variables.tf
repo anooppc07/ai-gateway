@@ -43,3 +43,9 @@ variable "apim_identity_client_id" {
     error_message = "apim_identity_client_id: empty (system-assigned identity) or the client ID (a GUID) of a user-assigned identity attached to APIM."
   }
 }
+
+variable "definitions_dir" {
+  description = "Folder of the hosting accounts' model definitions; empty = gateway/foundry-accounts in this repository. Tests point it at a fixture."
+  type        = string
+  default     = ""
+}

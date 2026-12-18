@@ -1,0 +1,8 @@
+tier: 3
+tier_record: TEST-1
+aiia: TEST-1
+affects_people: false
+sponsor: test
+intake_issue: null
+lifecycle:
+  state: onboarded

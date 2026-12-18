@@ -17,3 +17,8 @@ output "eval_projects" {
     }
   }
 }
+
+output "dedicated" {
+  description = "Dedicated deployments (also stored in APIM as deploy-meta-<deployment>): owning project and capacity."
+  value       = local.dedicated_registry
+}

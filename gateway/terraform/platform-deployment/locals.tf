@@ -1,6 +1,6 @@
 locals {
   repo_root    = "${path.module}/../../.."
-  accounts_dir = "${local.repo_root}/gateway/foundry-accounts"
+  accounts_dir = var.definitions_dir != "" ? var.definitions_dir : "${local.repo_root}/gateway/foundry-accounts"
   # The environment's coordinates, from the platform variables (GitHub environment variables).
   env = {
     gateway = {
@@ -46,6 +46,55 @@ locals {
   # Connected models whose key is held in Key Vault: one secret named value each, read by APIM's identity.
   connected_keys = { for n, m in local.connected_models : n => m if try(m.connected.auth.type, "") == "key-vault" }
 
+  # Dedicated deployments: more deployments of a Foundry-hosted model, each owned by one project, with its own
+  # capacity (models/<model>/deployments/<name>.yaml). Same model and version as the model's shared deployment, so
+  # they inherit its validation: no evaluation of their own; the AI platform approves the capacity. Keyed by
+  # deployment name, unique in the hosting account and on the gateway.
+  dedicated_files = flatten([
+    for n, m in local.foundry_models : [
+      for f in fileset("${local.accounts_dir}/${m.account}/models/${n}/deployments", "*.yaml") : {
+        file  = f
+        model = n
+        def   = yamldecode(file("${local.accounts_dir}/${m.account}/models/${n}/deployments/${f}"))
+      }
+    ]
+  ])
+  dedicated = {
+    for d in local.dedicated_files : trimsuffix(d.file, ".yaml") => merge(d.def, {
+      file       = d.file
+      model      = d.model
+      account    = local.models[d.model].account
+      key        = replace(trimsuffix(d.file, ".yaml"), ".", "-")
+      backend_id = replace("model-${local.models[d.model].account}-${trimsuffix(d.file, ".yaml")}", ".", "-")
+    })
+  }
+  # Deployment definitions under a connected model: refused (a connected model has no deployment here).
+  dedicated_misplaced = flatten([
+    for n, m in local.connected_models : [
+      for f in fileset("${local.accounts_dir}/${m.account}/models/${n}/deployments", "*.yaml") : "${n}/${f}"
+    ]
+  ])
+  # SKUs with capacity in tokens per minute (provisioned throughput comes later).
+  dedicated_skus = ["Standard", "GlobalStandard", "DataZoneStandard"]
+
+  # Registry entry per dedicated deployment, in APIM (named value deploy-meta-<key>): which project owns it, and its
+  # capacity. Project pipelines read it to route a project's calls to its dedicated deployment.
+  dedicated_registry = {
+    for name, d in local.dedicated : name => {
+      name              = name
+      model             = d.model
+      project           = try(d.project, "")
+      account           = d.account
+      region            = local.accounts[d.account].region
+      sku               = try(d.sku, "")
+      capacity_tpm      = try(d.capacity, 0) * 1000
+      lifecycle         = local.models[d.model].governance.lifecycle.state # the model's: dedicated deployments follow it
+      backend_id        = d.backend_id
+      kill_switch       = "ks-deploy-${d.key}"
+      model_kill_switch = "ks-model-${local.models[d.model].key}"
+    }
+  }
+
   # Registry entry per model, stored in APIM (named value model-meta-<key>). The model-project-connection stack and
   # every project pipeline read the registry from APIM: it is the single source of truth.
   registry = {
@@ -80,6 +129,8 @@ locals {
       }, null)
       backend_id  = m.backend_id
       kill_switch = "ks-model-${m.key}"
+      # Dedicated deployments of this model: name -> owning project (details in deploy-meta-<deployment>).
+      dedicated = { for dn, d in local.dedicated : dn => try(d.project, "") if d.model == name }
       # Model card summary for the Developer Portal: the first paragraph of docs.md after its title.
       summary = substr(trimspace(try(split("\n\n", trimspace(replace(file("${local.accounts_dir}/${m.account}/models/${name}/${m.docs_file}"), "/^#[^\n]*\n/", "")))[0], "")), 0, 400)
     }
@@ -100,6 +151,8 @@ locals {
     "| Model | Status | Region | Content safety | Capacity (TPM) | Use in an agent |",
     "|---|---|---|---|---|---|",
     ], [for n, r in local.registry : "| **${n}**: ${r.summary} | ${r.status} | ${r.region} | ${r.guardrail} | ${r.capacity_tpm} | `<connection>/${n}` |"],
+    length(local.dedicated) == 0 ? [] : concat(["", "**Dedicated deployments** (capacity reserved for one project):", "", "| Deployment | Model | Project | Capacity (TPM) |", "|---|---|---|---|"],
+    [for dn in sort(keys(local.dedicated)) : "| ${dn} | ${local.dedicated[dn].model} | ${try(local.dedicated[dn].project, "")} | ${try(local.dedicated[dn].capacity, 0) * 1000} |"]),
     flatten([for n in sort(keys(local.models)) : ["", "## ${n}", "", local.model_cards[n]]])
   ))
   catalog_api = "model-catalog"
