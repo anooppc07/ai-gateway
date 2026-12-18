@@ -5,7 +5,7 @@ change: an intake pull request is opened by the workflow bot, so GitHub would le
 closes that gap. It passes only if every file changed is approved, on the pull request's current commit, by one of its
 code owners who is neither
 
-  - the requester of the intake request (branch intake/<issue>-<model>: the author of issue <issue>),
+  - the requester (branch intake/<issue>-<model> or deploy/<issue>-<name>: the author of issue <issue>),
   - the pull request author, nor
   - anyone who authored a commit in it (a merge commit that only brings in the base branch doesn't count: it
     changes none of the pull request's own files).
@@ -94,7 +94,8 @@ def main():
     pr = api(f"repos/{REPO}/pulls/{n}")
     head = pr["head"]["sha"]
     excluded = {pr["user"]["login"].lower()}
-    m = re.match(r"^intake/(\d+)-", pr["head"]["ref"])
+    # Requests whose pull request the workflow bot opens: model onboarding (intake/) and dedicated deployments (deploy/).
+    m = re.match(r"^(?:intake|deploy)/(\d+)-", pr["head"]["ref"])
     requester = None
     if m:
         requester = api(f"repos/{REPO}/issues/{m.group(1)}")["user"]["login"]

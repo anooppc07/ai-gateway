@@ -1,0 +1,63 @@
+# A project's own capacity of a model already on the platform (a dedicated deployment). The model must be validated:
+# a dedicated deployment is the same model and version, so it needs no evaluation of its own. The pipeline checks the
+# request and opens the pull request that adds models/<model>/deployments/<name>.yaml; the AI platform reviews it
+# (capacity and quota). Nothing reaches Azure until it is merged.
+name: Dedicated deployment request
+description: Ask for a project's own capacity (tokens per minute) of a validated model.
+title: "Dedicated deployment: <model> for <project>"
+labels: ["deployment-request"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A **dedicated deployment** reserves capacity of a model for one project: its calls don't share the model's
+        shared capacity, and other projects can't use it. The model must already be **validated** on the platform.
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      description: The model's gateway name, as in the model catalog (for example gpt-5.4-mini).
+      placeholder: gpt-5.4-mini
+    validations:
+      required: true
+  - type: input
+    id: project
+    attributes:
+      label: Project
+      description: The project that owns the deployment, as registered on the platform.
+      placeholder: credit-assist
+    validations:
+      required: true
+  - type: input
+    id: name
+    attributes:
+      label: Deployment name
+      description: Lowercase letters, digits, dots and hyphens; unique on the platform.
+    validations:
+      required: true
+  - type: dropdown
+    id: sku
+    attributes:
+      label: Deployment type
+      description: Where requests are processed. Must have quota for the model in the hosting account's region.
+      options:
+        - GlobalStandard
+        - DataZoneStandard
+        - Standard
+    validations:
+      required: true
+  - type: input
+    id: capacity
+    attributes:
+      label: Capacity (thousand tokens per minute)
+      description: For example 100 = 100,000 tokens per minute. Taken from the subscription's quota for this model.
+      placeholder: "100"
+    validations:
+      required: true
+  - type: textarea
+    id: reason
+    attributes:
+      label: Why the project needs its own capacity
+      description: Expected volume, peak times, why the shared capacity isn't enough.
+    validations:
+      required: true

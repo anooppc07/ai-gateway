@@ -1,0 +1,118 @@
+# Intake stage for a dedicated deployment request (the "Dedicated deployment request" issue form): checks the request
+# (scripts/deployment_request.py: validated model, project, unique name, deployment type, capacity), writes
+# models/<model>/deployments/<name>.yaml on a branch and opens the pull request; the AI platform reviews it (the
+# approval). Called by the parent pipeline model-pipeline; by hand to re-run a request.
+#
+#   needs information   label deployment:needs-info; one comment says what to fix; an open pull request is closed
+#   complete            pull request opened or updated (label deployment:in-review); ci and a plan-only deployment run
+#                       on its branch (a pull request opened by the workflow's token doesn't start them itself)
+name: deployment-intake
+
+on:
+  workflow_call:
+    inputs:
+      issue:
+        description: "Request issue number"
+        type: string
+        required: true
+    outputs:
+      complete:
+        value: ${{ jobs.intake.outputs.complete }}
+      pr:
+        value: ${{ jobs.intake.outputs.pr }}
+      requester:
+        value: ${{ jobs.intake.outputs.requester }}
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Request issue number"
+        required: true
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: deployment-intake-${{ inputs.issue }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  intake:
+    runs-on: ubuntu-latest
+    outputs:
+      complete: ${{ steps.check.outputs.complete }}
+      pr: ${{ steps.pr.outputs.pr }}
+      requester: ${{ steps.load.outputs.requester }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ISSUE_NUMBER: ${{ inputs.issue }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Load the request
+        id: load
+        run: |
+          gh issue view "$ISSUE_NUMBER" --json body,author,state,labels > issue.json
+          [ "$(jq -r .state issue.json)" = OPEN ] || { echo "::error::#$ISSUE_NUMBER isn't open"; exit 1; }
+          jq -e '[.labels[].name] | index("deployment-request")' issue.json >/dev/null || { echo "::error::#$ISSUE_NUMBER isn't a deployment request"; exit 1; }
+          { echo "ISSUE_BODY<<__REQUEST_BODY__"; jq -r .body issue.json; echo "__REQUEST_BODY__"; } >> "$GITHUB_ENV"
+          echo "REQUESTER=$(jq -r .author.login issue.json)" >> "$GITHUB_ENV"
+          echo "requester=$(jq -r .author.login issue.json)" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/setup
+      - name: Check the request
+        id: check
+        run: |
+          python scripts/deployment_request.py check > result.json
+          for k in complete name model project file; do echo "$k=$(jq -r .$k result.json)" >> "$GITHUB_ENV"; done
+          echo "complete=$(jq -r .complete result.json)" >> "$GITHUB_OUTPUT"
+          for l in deployment:needs-info deployment:in-review; do gh issue edit "$ISSUE_NUMBER" --remove-label "$l" 2>/dev/null || true; done
+      - name: Open or update the pull request
+        id: pr
+        if: env.complete == 'true'
+        run: |
+          branch="deploy/$ISSUE_NUMBER-$name"
+          python scripts/deployment_request.py render "$RUNNER_TEMP/deployment.yaml"
+          python scripts/deployment_request.py summary > pr.md
+          git config user.name "deployment-intake"; git config user.email "deployment-intake@users.noreply.github.com"
+          if git fetch -q origin "$branch" 2>/dev/null; then git checkout -q -B "$branch" FETCH_HEAD; else git checkout -q -b "$branch"; fi
+          mkdir -p "$(dirname "$file")"; cp "$RUNNER_TEMP/deployment.yaml" "$file"; git add "$file"
+          if git diff --cached --quiet; then echo "Nothing changed."; else
+            git commit -q -m "Dedicated deployment $name of $model for $project (request #$ISSUE_NUMBER)" -m "Requested by @$REQUESTER."
+          fi
+          git push -q -u origin "$branch"
+          pr=$(gh pr list --head "$branch" --state all --json number,state --jq '[.[] | select(.state != "MERGED")][0] // empty')
+          if [ -z "$pr" ]; then
+            url=$(gh pr create --base main --head "$branch" --title "Dedicated deployment $name of $model for $project (#$ISSUE_NUMBER)" --body-file pr.md)
+          else
+            n=$(jq -r .number <<<"$pr"); [ "$(jq -r .state <<<"$pr")" = CLOSED ] && gh pr reopen "$n"
+            gh pr edit "$n" --body-file pr.md; url=$(gh pr view "$n" --json url --jq .url)
+          fi
+          echo "pr=$(gh pr view "$url" --json number --jq .number)" >> "$GITHUB_OUTPUT"
+          gh label create deployment:in-review --force --color 1d76db --description "Pull request open. Next: the AI platform approves it" >/dev/null
+          gh issue edit "$ISSUE_NUMBER" --add-label deployment:in-review
+          gh workflow run ci.yml --ref "$branch"
+          gh workflow run model-platform-deployment.yml --ref "$branch" -f plan_only=true
+          { echo "<!-- deployment-intake -->"; echo "### Dedicated deployment: in review"; echo
+            echo "The check passed: \`$name\`, $model for $project. Pull request: $url"; echo
+            echo "**Next:** the AI platform reviews the capacity there. To change the request, edit this issue; the pull request follows."; } > comment.md
+      - name: Close the pull request of a request that's no longer complete
+        if: env.complete != 'true'
+        run: |
+          for n in $(gh pr list --state open --json number,headRefName --jq ".[] | select(.headRefName | startswith(\"deploy/$ISSUE_NUMBER-\")) | .number"); do
+            gh pr close "$n" --comment "Closed: request #$ISSUE_NUMBER no longer passes the check. It reopens when the request is fixed."
+          done
+          gh label create deployment:needs-info --force --color fbca04 --description "Next: the requester edits the request" >/dev/null
+          gh issue edit "$ISSUE_NUMBER" --add-label deployment:needs-info
+          { echo "<!-- deployment-intake -->"; echo "### Dedicated deployment: needs information"; echo
+            echo "**Next:** the requester edits this request to fix:"; jq -r '.errors[] | "- " + .' result.json; } > comment.md
+      - name: Post the result (one comment, kept up to date)
+        if: always()
+        run: |
+          [ -f comment.md ] || exit 0
+          id=$(gh api "repos/${{ github.repository }}/issues/$ISSUE_NUMBER/comments" --paginate --jq '[.[] | select(.body | startswith("<!-- deployment-intake -->"))][0].id // empty' | head -1)
+          if [ -n "$id" ]; then gh api -X PATCH "repos/${{ github.repository }}/issues/comments/$id" -F body=@comment.md >/dev/null; else gh issue comment "$ISSUE_NUMBER" --body-file comment.md; fi
