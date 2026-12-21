@@ -91,7 +91,7 @@ jobs:
           done
           [ -n "$run" ] || { echo "::error::The verify run didn't start."; exit 1; }
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run"
-          echo "url=$url" >> "$GITHUB_OUTPUT"
+          { echo "url=$url"; echo "id=$run"; } >> "$GITHUB_OUTPUT"
           while :; do
             read -r status conclusion < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '"\(.status) \(.conclusion)"')
             [ "$status" = completed ] && break
@@ -103,8 +103,12 @@ jobs:
         if: success()
         env:
           URL: ${{ steps.run.outputs.url }}
+          RUN_ID: ${{ steps.run.outputs.id }}
           COMMIT: ${{ steps.handover.outputs.commit }}
         run: |
+          # The evaluation of a new model follows. A run started by this workflow's token doesn't trigger
+          # model-evaluation by itself (workflow_run), so it is started here, naming the verify run.
+          gh workflow run model-evaluation.yml -R "$GITHUB_REPOSITORY" --ref main -f after_run="$RUN_ID"
           gh label create deployment:deployed -R "$GITHUB_REPOSITORY" --force --color 0e8a16 --description "Deployed and verified" >/dev/null
           gh issue edit "$REQUEST" -R "$GITHUB_REPOSITORY" --remove-label deployment:awaiting-manual-apply --remove-label deployment:in-review --add-label deployment:deployed 2>/dev/null \
             || gh issue edit "$REQUEST" -R "$GITHUB_REPOSITORY" --remove-label deployment:awaiting-manual-apply --add-label deployment:deployed
