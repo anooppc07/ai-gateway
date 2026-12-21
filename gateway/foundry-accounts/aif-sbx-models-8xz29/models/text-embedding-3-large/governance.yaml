@@ -1,0 +1,14 @@
+# Governance record of text-embedding-3-large, from intake request #97. Owned by model risk (CODEOWNERS): changed
+# only by a reviewed pull request. The requester can't approve it (check separation-of-duties).
+tier: 3
+tier_record: AIIA-677
+aiia: AIIA-677
+affects_people: false
+sponsor: '@dreadnaught07'
+intake_issue: 97
+requested_by: dreadnaught07
+lifecycle:
+  state: onboarded
+requesting_projects:
+- models-demo
+source: platform
