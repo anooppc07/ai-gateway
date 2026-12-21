@@ -6,7 +6,9 @@
 #                         starts it by hand only if no run for the commit appears (default; "pipeline" means the same)
 #   apply_mode MANUAL     nothing is deployed by the pipeline (the merge only plans): the request gets a hand-over for
 #                         the deployment team (commit, plan, changes, steps; label deployment:awaiting-manual-apply).
-#                         They apply it and comment /applied; deployment-verify checks and records it.
+#                         They apply it and comment /applied; deployment-verify checks and records it. Called by the
+#                         merge's own deployment run (model-platform-deployment) for every merge with changes; by hand
+#                         to hand over a commit again.
 #
 # No merging and no special token here: the pull request was merged by a person, under main's branch protection.
 name: stage-deployment
@@ -116,6 +118,19 @@ jobs:
           fetch-depth: 0
       - name: Hand over to the deployment team
         run: |
+          # Where the hand-over goes: the request named, else the merged pull request's request (intake/<N>-, deploy/<N>-;
+          # validate/<model>-run.. and retire/<model>: the model's intake issue), else the pull request itself.
+          if [ -z "$REQUEST" ]; then
+            prn=""; head=""
+            read -r prn head < <(gh api "repos/$GITHUB_REPOSITORY/commits/$COMMIT/pulls" --jq '.[0] | "\(.number) \(.head.ref)"' 2>/dev/null) || true
+            case "$head" in
+              intake/*|deploy/*) REQUEST=$(sed -E 's#^[a-z]+/([0-9]+)-.*#\1#' <<<"$head") ;;
+              validate/*|retire/*)
+                model=$(sed -E 's#^(validate|retire)/##; s#-run[0-9]+$##' <<<"$head")
+                REQUEST=$(python3 -c "import sys; sys.path.insert(0,'scripts'); import onboarding_status as o; print(o.issue_of(sys.argv[1]) or '')" "$model" 2>/dev/null || true) ;;
+            esac
+            REQUEST=${REQUEST:-$prn}
+          fi
           TEAM=$(python3 scripts/pipeline_config.py get deployment_team)   # gateway/pipeline.yaml, as approved
           # The plan the merge ran on main (APPLY_MODE MANUAL: plan only) for this commit, when it's there.
           plan=""
@@ -128,7 +143,7 @@ jobs:
           team=$(tr ',' '\n' <<<"${TEAM:-}" | sed '/^ *$/d; s/^ */@/' | paste -sd' ' -)
           body=$(cat <<EOF
           <!-- handover commit=$COMMIT before=${BEFORE:-} env=dev -->
-          ### Ready for deployment by the deployment team (APPLY_MODE MANUAL)
+          ### Ready for deployment by the deployment team (apply_mode MANUAL, gateway/pipeline.yaml)
 
           The approved change is merged; **the pipeline hasn't applied it**. ${team:-"(gateway/pipeline.yaml names no deployment team.)"}
 

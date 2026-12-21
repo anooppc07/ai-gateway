@@ -99,7 +99,25 @@ jobs:
       plan_only: ${{ github.event_name == 'pull_request' || inputs.plan_only == true || needs.plan.outputs.apply_mode == 'MANUAL' }}
       records_since: ${{ inputs.records_since || '' }}
 
-  # APPLY_MODE MANUAL: after the deployment team applied the approved commit (deployment-verify starts it).
+  # apply_mode MANUAL: every merge whose plan has changes (a request, a validation, a retirement, an own deployment,
+  # any reviewed change) is handed over to the deployment team on its request (or its pull request).
+  handover:
+    needs: [plan, dev]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.apply_mode == 'MANUAL' &&
+      needs.dev.result == 'success' && needs.dev.outputs.changes == 'true'
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+      actions: write
+    uses: ./.github/workflows/stage-deployment.yml
+    with:
+      commit: ${{ github.sha }}
+      before: ${{ github.event.before }}
+      apply_mode: MANUAL
+
+  # apply_mode MANUAL: after the deployment team applied the approved commit (deployment-verify starts it).
   verify:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.verify }}
     uses: ./.github/workflows/_models.yml
