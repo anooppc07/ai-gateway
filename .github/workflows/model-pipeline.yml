@@ -25,8 +25,9 @@
 #                                           validation waits, and continues when the model's validation pull request
 #                                           (validate/<model>-run<id>) is merged (job waiting).
 #
-# In use only when the repository variable PIPELINE_MODE is "staged"; otherwise model-intake and the deployment run as
-# before (deployment requests need staged mode). Repository variable APPLY_MODE: pipeline (default) | manual.
+# The rules are in gateway/pipeline.yaml (reviewed like any change): in use only when it says pipeline: staged;
+# otherwise model-intake and the deployment run as before (deployment requests need staged). apply_mode AUTO | MANUAL:
+# who deploys (MANUAL: the deployment team, stage-deployment).
 name: model-pipeline
 
 on:
@@ -62,7 +63,7 @@ concurrency:
 jobs:
   start:
     if: >-
-      github.event_name == 'workflow_dispatch' || (vars.PIPELINE_MODE == 'staged' && (
+      github.event_name == 'workflow_dispatch' || ((
         (github.event_name == 'issues' && github.event.issue.state == 'open' &&
          contains(github.event.issue.labels.*.name, 'intake') && !contains(github.event.issue.labels.*.name, 'onboarding:approved')) ||
         (github.event_name == 'pull_request' && github.event.pull_request.merged == true &&
@@ -76,6 +77,7 @@ jobs:
       requester: ${{ steps.s.outputs.requester }}
       commit: ${{ steps.s.outputs.commit }}
       before: ${{ steps.s.outputs.before }}
+      apply_mode: ${{ steps.s.outputs.apply_mode }}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -89,6 +91,13 @@ jobs:
           PR: ${{ github.event.pull_request.number || inputs.pr }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
+          # gateway/pipeline.yaml: the staged pipeline runs requests only when it says pipeline: staged (a run by hand
+          # always runs); its apply mode decides who deploys.
+          echo "apply_mode=$(python3 scripts/pipeline_config.py get apply_mode)" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" != workflow_dispatch ] && [ "$(python3 scripts/pipeline_config.py get pipeline)" != staged ]; then
+            echo "gateway/pipeline.yaml: pipeline isn't staged; the request's own workflows handle it."
+            echo "stages=" >> "$GITHUB_OUTPUT"; exit 0
+          fi
           case "$EVENT" in
             issues)       stages=intake ;;
             pull_request) stages=approval,deployment; ISSUE=$(sed -E 's#^(intake|deploy)/([0-9]+)-.*#\2#' <<<"$HEAD_REF") ;;
@@ -149,15 +158,14 @@ jobs:
       commit: ${{ needs.start.outputs.commit }}
       before: ${{ needs.start.outputs.before }}
       request: ${{ needs.start.outputs.issue }}
-      apply_mode: ${{ vars.APPLY_MODE || 'pipeline' }}
+      apply_mode: ${{ needs.start.outputs.apply_mode || 'AUTO' }}
 
   # Requests waiting for a model's validation (label deployment:waiting-validation): when a validation pull request is
   # merged, each is checked again (its intake decides: the model it names may now be validated); when one is closed
   # without merging (model risk rejected the evidence), the requests for that model are told.
   waiting:
     if: >-
-      vars.PIPELINE_MODE == 'staged' && github.event_name == 'pull_request' &&
-      startsWith(github.event.pull_request.head.ref, 'validate/')
+      github.event_name == 'pull_request' && startsWith(github.event.pull_request.head.ref, 'validate/')
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -168,6 +176,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
       - run: |
+          [ "$(python3 scripts/pipeline_config.py get pipeline)" = staged ] || { echo "Not the staged pipeline."; exit 0; }
           model=$(sed -E 's#^validate/(.+)-run[0-9]+$#\1#' <<<"$HEAD_REF")
           gh issue list --state open --label deployment:waiting-validation --json number,body --limit 200 > waiting.json
           for n in $(python3 scripts/deployment_request.py matching "$model" < waiting.json); do

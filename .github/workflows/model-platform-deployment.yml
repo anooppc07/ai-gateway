@@ -9,7 +9,19 @@
 #   release tag v*    dev, then uat and prd, each after approval (model-uat, model-prd)
 #   manual run        dev (plan_only: plan in dev, nothing changes)
 # A stage runs only if the repository variable PLATFORM_ENVIRONMENTS lists it (today: dev).
+#
+# gateway/pipeline.yaml apply_mode (read from the commit being deployed):
+#   AUTO (default)    as above: the pipeline applies with Terraform
+#   MANUAL            the pipeline never applies: merges and release tags only plan; the deployment team applies the
+#                     approved commit with their own identity (stage-deployment hands it over), then a verify run
+#                     (verify: true, started by deployment-verify) checks the plan of that commit shows no changes, runs
+#                     the smoke test and writes the decision records. Evaluation follows a verify run as it follows a
+#                     deployment (model-evaluation).
 name: model-platform-deployment
+run-name: >-
+  ${{ inputs.verify && format('verify {0} {1}', inputs.environment || 'dev', inputs.commit)
+  || (github.event_name == 'pull_request' && github.event.pull_request.title)
+  || github.event.head_commit.message || github.workflow }}
 
 on:
   push:
@@ -26,6 +38,20 @@ on:
         default: false
       records_since:
         description: "Decision records for the changes since this commit (when a run applied a change but didn't record it)"
+        required: false
+      verify:
+        description: "APPLY_MODE MANUAL: verify the deployment team's apply of 'commit' (no changes left; smoke test; records)"
+        type: boolean
+        default: false
+      commit:
+        description: "verify: the approved commit the deployment team applied"
+        required: false
+      environment:
+        description: "verify: the environment it was applied to"
+        required: false
+        default: dev
+      applied_by:
+        description: "verify: who applied it (recorded)"
         required: false
 
 permissions:
@@ -48,10 +74,13 @@ jobs:
     outputs:
       environments: ${{ steps.plan.outputs.environments }}
       models: ${{ steps.plan.outputs.models }}
+      apply_mode: ${{ steps.mode.outputs.apply_mode }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - id: mode
+        run: echo "apply_mode=$(python3 scripts/pipeline_config.py get apply_mode)" >> "$GITHUB_OUTPUT"
       - id: plan
         env:
           ENVIRONMENTS: ${{ vars.PLATFORM_ENVIRONMENTS }}
@@ -62,11 +91,23 @@ jobs:
 
   dev:
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.models == 'true' && contains(fromJson(needs.plan.outputs.environments), 'dev') }}
+    if: ${{ !cancelled() && !inputs.verify && needs.plan.outputs.models == 'true' && contains(fromJson(needs.plan.outputs.environments), 'dev') }}
     uses: ./.github/workflows/_models.yml
     with:
       environment: dev
-      plan_only: ${{ github.event_name == 'pull_request' || inputs.plan_only == true }}
+      # apply_mode MANUAL: the pipeline only plans; the deployment team applies.
+      plan_only: ${{ github.event_name == 'pull_request' || inputs.plan_only == true || needs.plan.outputs.apply_mode == 'MANUAL' }}
+      records_since: ${{ inputs.records_since || '' }}
+
+  # APPLY_MODE MANUAL: after the deployment team applied the approved commit (deployment-verify starts it).
+  verify:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.verify }}
+    uses: ./.github/workflows/_models.yml
+    with:
+      environment: ${{ inputs.environment || 'dev' }}
+      verify: true
+      commit: ${{ inputs.commit }}
+      applied_by: ${{ inputs.applied_by }}
       records_since: ${{ inputs.records_since || '' }}
 
   # uat: release tags only, after dev succeeded; approval on model-uat.
@@ -76,6 +117,7 @@ jobs:
     uses: ./.github/workflows/_models.yml
     with:
       environment: uat
+      plan_only: ${{ needs.plan.outputs.apply_mode == 'MANUAL' }}
 
   # prd: release tags only, after uat succeeded; approval on model-prd.
   prd:
@@ -84,3 +126,4 @@ jobs:
     uses: ./.github/workflows/_models.yml
     with:
       environment: prd
+      plan_only: ${{ needs.plan.outputs.apply_mode == 'MANUAL' }}

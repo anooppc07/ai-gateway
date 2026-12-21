@@ -8,7 +8,7 @@ It is written only after apply and smoke test succeed, so a record always means 
   record.py build <out_dir>      writes the records as JSON files into <out_dir> and prints their blob names
   record.py upload <out_dir>     uploads them (Azure CLI, signed in with the pipeline's OIDC identity: no keys)
 
-Reads ENVIRONMENT, GITHUB_REPOSITORY, GITHUB_SHA, BEFORE_SHA (empty for a tag or manual run: one deployment record),
+Reads ENVIRONMENT, GITHUB_REPOSITORY, GITHUB_SHA (or RECORD_SHA), APPLIED_BY (a manual apply), BEFORE_SHA (empty for a tag or manual run: one deployment record),
 RUN_URL, GH_TOKEN; upload also RECORDS_STORAGE_ACCOUNT and RECORDS_CONTAINER (default records).
 
 Storage: a container with a time-based immutability policy (WORM). Blobs can't be changed or deleted until the
@@ -94,7 +94,10 @@ def digest(folder):
 
 
 def build(out_dir):
-    env, repo, sha = os.environ["ENVIRONMENT"], os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"]
+    # RECORD_SHA: the commit that was applied, when it isn't the run's own (a manual apply, verified later).
+    env, repo = os.environ["ENVIRONMENT"], os.environ["GITHUB_REPOSITORY"]
+    sha = os.environ.get("RECORD_SHA") or os.environ["GITHUB_SHA"]
+    applied_by = os.environ.get("APPLIED_BY", "")
     before = os.environ.get("BEFORE_SHA", "")
     now = datetime.datetime.now(datetime.timezone.utc)
     os.makedirs(out_dir, exist_ok=True)
@@ -141,8 +144,13 @@ def build(out_dir):
             "change": pr or {"note": "no merged pull request for this commit (tag or manual run)"},
             "commit": sha,
             "repository": repo,
-            "applied": {"at": now.isoformat(timespec="seconds"), "run": os.environ.get("RUN_URL"),
-                        "result": "terraform apply and smoke test succeeded"},
+            "applied": ({"mode": "manual", "by": applied_by, "verified_at": now.isoformat(timespec="seconds"),
+                         "verify_run": os.environ.get("RUN_URL"),
+                         "result": "applied by the deployment team; the pipeline's plan of this commit showed no changes "
+                                   "and the smoke test succeeded"}
+                        if applied_by else
+                        {"mode": "auto", "at": now.isoformat(timespec="seconds"), "run": os.environ.get("RUN_URL"),
+                         "result": "terraform apply and smoke test succeeded"}),
             "files_sha256": digest(folder),
         }
         blob = f"{env}/models/{name}/{now.strftime('%Y%m%dT%H%M%SZ')}-{sha[:7]}.json"
