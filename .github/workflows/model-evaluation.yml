@@ -101,6 +101,12 @@ jobs:
             # By hand: the person who starts it is the one whose approval of the validation won't count.
             jq -cn --arg c "$CANDIDATE" --arg r "${{ github.actor }}" --arg i "${{ github.actor_id }}" \
               '[{candidate: $c, requester: $r, requester_id: $i}]' > c.json
+          elif ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/${{ github.event.workflow_run.id }}/jobs?per_page=100" \
+                 --jq '[.jobs[] | select((.name | test("(deploy|verify) models \\(dev\\)$")) and .conclusion == "success")] | length > 0' | grep -q true; then
+            # The run only planned (apply_mode MANUAL: the deployment team applies, then a verify run follows):
+            # nothing is deployed yet, so nothing to evaluate.
+            echo '[]' > c.json
+            echo "The deployment run didn't deploy (plan only): nothing to evaluate yet." >> "$GITHUB_STEP_SUMMARY"
           else
             # After a deploy: the models whose governance.yaml this commit added, onboarded, with a pack. The intake
             # requester is the one who asked (in the test bed the approver often merges, so the merger can't be).
