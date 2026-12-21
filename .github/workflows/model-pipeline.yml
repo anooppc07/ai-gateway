@@ -152,7 +152,10 @@ jobs:
 
   deployment:
     needs: [start, approval]
-    if: contains(needs.start.outputs.stages, ',deployment,') && needs.approval.result == 'success'
+    # apply_mode MANUAL: the merge's own deployment run hands it over (for every merge with changes), not this stage.
+    if: >-
+      contains(needs.start.outputs.stages, ',deployment,') && needs.approval.result == 'success' &&
+      (needs.start.outputs.apply_mode != 'MANUAL' || github.event_name == 'workflow_dispatch')
     uses: ./.github/workflows/stage-deployment.yml
     with:
       commit: ${{ needs.start.outputs.commit }}

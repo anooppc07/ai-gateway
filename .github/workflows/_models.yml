@@ -18,6 +18,10 @@ on:
       verify: {type: boolean, default: false}
       commit: {type: string, default: ""}          # verify: the commit the deployment team applied
       applied_by: {type: string, default: ""}      # verify: who applied it
+    outputs:
+      changes:
+        description: "true when the plan has changes (with apply_mode MANUAL: something to hand over)"
+        value: ${{ jobs.models.outputs.changes }}
 
 permissions:
   id-token: write
@@ -37,6 +41,8 @@ jobs:
     concurrency:
       group: models-${{ inputs.environment }}
       cancel-in-progress: false
+    outputs:
+      changes: ${{ steps.plan.outputs.changes }}
     env:
       STACK: gateway/terraform/platform-deployment
       TF_VAR_portal_anonymous: ${{ vars.PORTAL_ANONYMOUS || 'false' }}
@@ -82,8 +88,10 @@ jobs:
           storage-account: ${{ vars.TF_STATE_STORAGE_ACCOUNT }}
           container: ${{ vars.TF_STATE_CONTAINER }}
       - name: Plan
+        id: plan
         run: |
           terraform -chdir=$STACK plan -input=false -out=tfplan -no-color | tee plan.txt
+          if grep -q "^No changes" plan.txt; then echo "changes=false" >> "$GITHUB_OUTPUT"; else echo "changes=true" >> "$GITHUB_OUTPUT"; fi
           { echo "### Model platform (${{ inputs.environment }}): plan"; echo '```'; grep -E '^(Plan:|No changes|  # )' plan.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Verify the manual apply (no changes left)
         if: ${{ inputs.verify }}
