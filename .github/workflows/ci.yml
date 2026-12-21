@@ -25,6 +25,8 @@ jobs:
           terraform: "true"
       - name: Scripts parse
         run: python -m compileall -q gateway/scripts scripts
+      - name: Pipeline rules (gateway/pipeline.yaml)
+        run: python scripts/pipeline_config.py check
       - name: Terraform format, validate and plan tests (mocked Azure)
         run: |
           for stack in gateway/terraform/gateway-policies gateway/terraform/platform-deployment; do

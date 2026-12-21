@@ -20,3 +20,4 @@
 /gateway/foundry-accounts/*/models/*/deployments/       @dreadnaught07
 # Model risk: the evaluation criteria (packs). Changing a floor, margin or budget is a decision they approve.
 /gateway/model-evals/                                   @dreadnaught07
+/gateway/pipeline.yaml                                  @dreadnaught07

@@ -14,7 +14,7 @@
 # The decision itself (approve, request changes, reject by closing) happens on the pull request; model-intake-decision
 # reports it back on the request, for a requester who doesn't follow pull requests.
 #
-# Staged pipeline (repository variable PIPELINE_MODE=staged): the parent pipeline model-pipeline calls this workflow as
+# Staged pipeline (gateway/pipeline.yaml pipeline: staged): the parent pipeline model-pipeline calls this workflow as
 # its onboarding stage; the pull request review is still the onboarding approval. Requests then don't start this
 # workflow directly. Without that variable, nothing changes.
 #
@@ -74,12 +74,27 @@ defaults:
     shell: bash   # -eo pipefail
 
 jobs:
+  # gateway/pipeline.yaml: is the staged pipeline in use (it calls this workflow itself)?
+  mode:
+    runs-on: ubuntu-latest
+    outputs:
+      pipeline: ${{ steps.m.outputs.pipeline }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            gateway/pipeline.yaml
+            scripts/pipeline_config.py
+      - id: m
+        run: echo "pipeline=$(python3 scripts/pipeline_config.py get pipeline)" >> "$GITHUB_OUTPUT"
+
   intake:
+    needs: mode
     # Open requests only; once the pull request is merged, the request is a record and changes go by pull request.
     # Started by hand or called by the parent pipeline: inputs.issue is set (a called workflow sees the caller's event).
     # Started by a request directly: only when the staged pipeline isn't in use (it calls this workflow itself).
     if: >-
-      inputs.issue != '' || (vars.PIPELINE_MODE != 'staged' &&
+      inputs.issue != '' || (needs.mode.outputs.pipeline != 'staged' &&
       contains(github.event.issue.labels.*.name, 'intake') && github.event.issue.state == 'open' &&
       !contains(github.event.issue.labels.*.name, 'onboarding:approved'))
     runs-on: ubuntu-latest

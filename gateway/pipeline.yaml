@@ -1,0 +1,17 @@
+# How the model pipeline runs. Owned by the AI platform (CODEOWNERS): a change is a reviewed pull request, so who
+# switched the apply mode or changed the deployment team, and who approved it, is in Git. Read by
+# scripts/pipeline_config.py; ci checks it. Environment coordinates (Azure IDs, APIM, state and records storage) stay in
+# GitHub environment and repository variables: they differ per environment and aren't rules.
+
+# staged: the parent pipeline (model-pipeline) runs a request through its stages: intake, approval, deployment.
+# classic: the request's own workflows (model-intake, then the push deployment) as before the staged pipeline.
+pipeline: staged
+
+# AUTO: after the approved pull request is merged, the pipeline applies with Terraform.
+# MANUAL: the pipeline never applies; merges only plan. The deployment team gets a hand-over on the request, applies
+# the approved commit with its own identity and comments /applied; the pipeline verifies (read-only) and records it.
+apply_mode: MANUAL
+
+# GitHub logins that may confirm a manual apply (/applied on the request). Required when apply_mode is MANUAL.
+deployment_team:
+  - anooppc07
