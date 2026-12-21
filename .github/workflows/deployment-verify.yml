@@ -1,0 +1,113 @@
+# APPLY_MODE MANUAL: the deployment team applied an approved commit themselves (stage-deployment handed it over on the
+# request, label deployment:awaiting-manual-apply). A member of the team comments /applied on the request (or starts
+# this by hand). The pipeline then verifies, read-only, with model-platform-deployment (verify: true):
+#   - the plan of that commit shows no changes: the live state is exactly what was approved
+#   - the smoke test passes
+#   - the decision records are written, naming who applied it
+# and model-evaluation follows (a new model) as it follows a pipeline deployment.
+#
+# Who may say it's applied: repository variable DEPLOYMENT_TEAM, GitHub logins separated by commas.
+name: deployment-verify
+
+on:
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      request:
+        description: "Request issue with the hand-over"
+        required: true
+
+permissions:
+  contents: read
+  issues: write
+  actions: write         # start and follow the verify run
+
+concurrency:
+  group: deployment-verify-${{ github.event.issue.number || inputs.request }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (startsWith(github.event.comment.body, '/applied') &&
+       contains(github.event.issue.labels.*.name, 'deployment:awaiting-manual-apply'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REQUEST: ${{ github.event.issue.number || inputs.request }}
+      WHO: ${{ github.event.comment.user.login || github.actor }}
+      TEAM: ${{ vars.DEPLOYMENT_TEAM }}
+    steps:
+      - name: Only the deployment team says it's applied
+        run: |
+          if ! tr ',' '\n' <<<"${TEAM:-}" | sed 's/^ *//; s/ *$//; s/^@//' | grep -qixF "$WHO"; then
+            msg="@$WHO only the deployment team (repository variable DEPLOYMENT_TEAM) can confirm a manual apply."
+            [ -n "${TEAM:-}" ] || msg="$msg It isn't set yet: an administrator sets it to the team's GitHub logins."
+            gh issue comment "$REQUEST" -R "$GITHUB_REPOSITORY" --body "$msg"
+            exit 1
+          fi
+      - name: The hand-over (commit, previous commit, environment)
+        id: handover
+        run: |
+          marker=$(gh api "repos/$GITHUB_REPOSITORY/issues/$REQUEST/comments?per_page=100" \
+            --jq '[.[] | select(.user.type == "Bot" and (.body | startswith("<!-- handover ")))] | last | .body | split("\n")[0] // empty')
+          [ -n "$marker" ] || { gh issue comment "$REQUEST" -R "$GITHUB_REPOSITORY" --body "No hand-over on this request: nothing to verify."; exit 1; }
+          commit=$(grep -o 'commit=[0-9a-f]\{40\}' <<<"$marker" | cut -d= -f2)
+          before=$(grep -o 'before=[0-9a-f]*' <<<"$marker" | cut -d= -f2)
+          env=$(grep -o 'env=[a-z]*' <<<"$marker" | cut -d= -f2)
+          [ -n "$commit" ] || { echo "::error::No commit in the hand-over."; exit 1; }
+          { echo "commit=$commit"; echo "before=$before"; echo "env=${env:-dev}"; } >> "$GITHUB_OUTPUT"
+      - name: Verify (read-only) and wait
+        id: run
+        env:
+          COMMIT: ${{ steps.handover.outputs.commit }}
+          BEFORE: ${{ steps.handover.outputs.before }}
+          ENVIRONMENT: ${{ steps.handover.outputs.env }}
+        run: |
+          gh issue comment "$REQUEST" -R "$GITHUB_REPOSITORY" --body "Verifying the manual apply of \`${COMMIT::7}\` by @$WHO (read-only: the plan must show no changes, then the smoke test and the decision record)."
+          since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          gh workflow run model-platform-deployment.yml -R "$GITHUB_REPOSITORY" --ref main -f verify=true -f commit="$COMMIT" \
+            -f environment="$ENVIRONMENT" -f applied_by="$WHO" ${BEFORE:+-f records_since="$BEFORE"}
+          title="verify $ENVIRONMENT $COMMIT"
+          run=""
+          for i in $(seq 1 30); do
+            sleep 10
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/model-platform-deployment.yml/runs?event=workflow_dispatch&created=%3E%3D$since&per_page=20" 2>/dev/null \
+              | jq -r --arg t "$title" '[.workflow_runs[] | select(.display_title == $t)][0].id // empty' || true)
+            [ -n "$run" ] && break
+          done
+          [ -n "$run" ] || { echo "::error::The verify run didn't start."; exit 1; }
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          while :; do
+            read -r status conclusion < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '"\(.status) \(.conclusion)"')
+            [ "$status" = completed ] && break
+            sleep 30
+          done
+          echo "conclusion=$conclusion" >> "$GITHUB_OUTPUT"
+          [ "$conclusion" = success ]
+      - name: Verified
+        if: success()
+        env:
+          URL: ${{ steps.run.outputs.url }}
+          COMMIT: ${{ steps.handover.outputs.commit }}
+        run: |
+          gh label create deployment:deployed -R "$GITHUB_REPOSITORY" --force --color 0e8a16 --description "Deployed and verified" >/dev/null
+          gh issue edit "$REQUEST" -R "$GITHUB_REPOSITORY" --remove-label deployment:awaiting-manual-apply --remove-label deployment:in-review --add-label deployment:deployed 2>/dev/null \
+            || gh issue edit "$REQUEST" -R "$GITHUB_REPOSITORY" --remove-label deployment:awaiting-manual-apply --add-label deployment:deployed
+          gh issue comment "$REQUEST" -R "$GITHUB_REPOSITORY" --body "**Deployed and verified.** The live state matches the approved commit \`${COMMIT::7}\` (applied by @$WHO), the smoke test passed and the decision record is written. [Verify run]($URL)
+
+          **Next:** for a new model, its evaluation starts now."
+      - name: Not verified
+        if: failure() && steps.run.outputs.url != ''
+        env:
+          URL: ${{ steps.run.outputs.url }}
+        run: |
+          gh issue comment "$REQUEST" -R "$GITHUB_REPOSITORY" --body "**Not verified.** [Verify run]($URL): if the plan still shows changes, the commit isn't fully applied (or something else changed); if the smoke test failed, the deployment doesn't answer as it should. Fix it, then comment \`/applied\` again."

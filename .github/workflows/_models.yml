@@ -4,6 +4,9 @@
 # entry model-meta-<model>, the model catalog product. Then the smoke test and the Developer Portal.
 # plan_only: plan, nothing changes. After apply and smoke test: one decision record per changed model, written to
 # immutable storage (scripts/record.py; GitHub environment variable RECORDS_STORAGE_ACCOUNT).
+# verify (APPLY_MODE MANUAL): the deployment team applied <commit> themselves. Nothing is applied here: the plan of
+# that commit must show no changes (the live state is exactly what was approved), then the smoke test and the
+# decision records, which name who applied it.
 name: _models
 
 on:
@@ -12,6 +15,9 @@ on:
       environment: {type: string, required: true}
       plan_only: {type: boolean, default: false}
       records_since: {type: string, default: ""}   # records for the changes since this commit (else since the push's previous commit)
+      verify: {type: boolean, default: false}
+      commit: {type: string, default: ""}          # verify: the commit the deployment team applied
+      applied_by: {type: string, default: ""}      # verify: who applied it
 
 permissions:
   id-token: write
@@ -25,7 +31,7 @@ defaults:
 
 jobs:
   models:
-    name: ${{ inputs.plan_only && 'plan' || 'deploy' }} models (${{ inputs.environment }})
+    name: ${{ inputs.verify && 'verify' || (inputs.plan_only && 'plan' || 'deploy') }} models (${{ inputs.environment }})
     runs-on: ubuntu-latest
     environment: model-${{ inputs.environment }}
     concurrency:
@@ -53,6 +59,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.commit || github.sha }}
           fetch-depth: 0   # decision records compare with the previous commit of main
       - name: Decision records can be written
         if: ${{ !inputs.plan_only }}
@@ -78,20 +85,31 @@ jobs:
         run: |
           terraform -chdir=$STACK plan -input=false -out=tfplan -no-color | tee plan.txt
           { echo "### Model platform (${{ inputs.environment }}): plan"; echo '```'; grep -E '^(Plan:|No changes|  # )' plan.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify the manual apply (no changes left)
+        if: ${{ inputs.verify }}
+        run: |
+          if grep -q "^No changes" plan.txt; then
+            echo "The live state matches ${{ inputs.commit }}: nothing left to apply." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::The live state doesn't match the approved commit ${{ inputs.commit }}: the plan still has changes (see the summary). Apply it completely, or ask why it differs, then verify again."
+            exit 1
+          fi
       - name: Apply
-        if: ${{ !inputs.plan_only }}
+        if: ${{ !inputs.plan_only && !inputs.verify }}
         run: terraform -chdir=$STACK apply -input=false tfplan
       - name: Smoke test and Developer Portal
         if: ${{ !inputs.plan_only }}
         run: |
           python gateway/scripts/model_smoke.py models
-          python gateway/scripts/publish_portal.py "models ${GITHUB_SHA::7}"
+          sha="${{ inputs.commit || github.sha }}"; python gateway/scripts/publish_portal.py "models ${sha::7}"
       - name: Decision records (immutable storage)
         if: ${{ !inputs.plan_only }}
         env:
           GH_TOKEN: ${{ github.token }}
           ENVIRONMENT: ${{ inputs.environment }}
           BEFORE_SHA: ${{ inputs.records_since || github.event.before }}
+          RECORD_SHA: ${{ inputs.commit }}
+          APPLIED_BY: ${{ inputs.verify && inputs.applied_by || '' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           RECORDS_STORAGE_ACCOUNT: ${{ vars.RECORDS_STORAGE_ACCOUNT }}
           RECORDS_CONTAINER: ${{ vars.RECORDS_CONTAINER }}

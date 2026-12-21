@@ -2,10 +2,11 @@
 # deployment): deploys the merged commit with the existing model-platform-deployment (deployments, backends, kill
 # switches, registry entries, catalog, smoke test, decision records) and waits for its result. The stage fails if the deployment fails.
 #
-#   apply_mode pipeline   the merge to main starts model-platform-deployment (push); this stage follows that run, and
-#                         starts it by hand only if no run for the commit appears (default)
-#   apply_mode manual     nothing is deployed by the pipeline: the request gets the commit, the Terraform folder and the
-#                         commands for the deployment team (a verify stage follows in a later delivery)
+#   apply_mode AUTO       the merge to main starts model-platform-deployment (push); this stage follows that run, and
+#                         starts it by hand only if no run for the commit appears (default; "pipeline" means the same)
+#   apply_mode MANUAL     nothing is deployed by the pipeline (the merge only plans): the request gets a hand-over for
+#                         the deployment team (commit, plan, changes, steps; label deployment:awaiting-manual-apply).
+#                         They apply it and comment /applied; deployment-verify checks and records it.
 #
 # No merging and no special token here: the pull request was merged by a person, under main's branch protection.
 name: stage-deployment
@@ -26,9 +27,9 @@ on:
         type: string
         default: ""
       apply_mode:
-        description: "pipeline | manual"
+        description: "AUTO | MANUAL (pipeline = AUTO)"
         type: string
-        default: pipeline
+        default: AUTO
     outputs:
       deployment_run:
         description: "URL of the deployment run (pipeline mode)"
@@ -46,11 +47,11 @@ on:
         description: "Request issue number (optional)"
         required: false
       apply_mode:
-        description: "pipeline | manual"
+        description: "AUTO | MANUAL"
         required: true
-        default: pipeline
+        default: AUTO
         type: choice
-        options: [pipeline, manual]
+        options: [AUTO, MANUAL]
 
 permissions:
   contents: read
@@ -106,26 +107,66 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       COMMIT: ${{ inputs.commit }}
+      BEFORE: ${{ inputs.before }}
       REQUEST: ${{ inputs.request }}
+      TEAM: ${{ vars.DEPLOYMENT_TEAM }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit }}
+          fetch-depth: 0
       - name: Hand over to the deployment team
         run: |
+          # The plan the merge ran on main (APPLY_MODE MANUAL: plan only) for this commit, when it's there.
+          plan=""
+          for i in 1 2 3 4 5 6; do
+            plan=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/model-platform-deployment.yml/runs?branch=main&head_sha=$COMMIT&event=push&per_page=5" --jq '.workflow_runs[0].html_url // empty')
+            [ -n "$plan" ] && break; sleep 10
+          done
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$COMMIT/pulls" --jq '.[0] | "#\(.number) \(.title)"' 2>/dev/null || true)
+          changes=$(git diff --name-status "${BEFORE:-$COMMIT^}" "$COMMIT" -- gateway/foundry-accounts gateway/terraform/platform-deployment | sed 's/^/    /')
+          team=$(tr ',' '\n' <<<"${TEAM:-}" | sed '/^ *$/d; s/^ */@/' | paste -sd' ' -)
           body=$(cat <<EOF
-          **Ready for deployment (manual apply).** The approved definition is merged as \`$COMMIT\`.
+          <!-- handover commit=$COMMIT before=${BEFORE:-} env=dev -->
+          ### Ready for deployment by the deployment team (APPLY_MODE MANUAL)
 
-          For the deployment team, with your own identity:
+          The approved change is merged; **the pipeline hasn't applied it**. ${team:-"(Set the repository variable DEPLOYMENT_TEAM to notify the team.)"}
+
+          | | |
+          |---|---|
+          | Approved pull request | ${pr:-"(see the commit)"} |
+          | Commit to apply | \`$COMMIT\` |
+          | Environment | dev (Terraform state \`ai-gateway-models-dev.tfstate\`) |
+          | Plan of this commit | ${plan:-"(the plan-only run on main for this commit)"} |
+
+          **What changes** (files of the approved change):
+          \`\`\`
+          $changes
+          \`\`\`
+
+          **Steps**, with your own identity, from a clean checkout:
           \`\`\`bash
           git fetch origin && git checkout $COMMIT
           cd gateway/terraform/platform-deployment
-          terraform init   # the environment's state backend
-          terraform plan   # check the changes match the approved pull request
+          terraform init -backend-config=... -backend-config="key=ai-gateway-models-dev.tfstate"   # the environment's state backend
+          # The environment's settings, as the pipeline passes them (GitHub environment model-dev): TF_VAR_environment=dev,
+          # TF_VAR_apim_subscription_id, TF_VAR_apim_resource_group, TF_VAR_apim_name, TF_VAR_models_product,
+          # TF_VAR_apim_identity_client_id (see .github/workflows/_models.yml)
+          terraform plan    # must match the plan above
           terraform apply
           \`\`\`
-          Reply on this request when it's applied; the pipeline then verifies the live state.
+
+          **When it's applied:** comment \`/applied\` on this request. The pipeline then checks (read-only) that the plan of
+          this commit shows no changes, runs the smoke test and writes the decision record naming who applied it. The
+          evaluation follows from there.
           EOF
           )
           printf '%s\n' "$body" >> "$GITHUB_STEP_SUMMARY"
-          [ -z "$REQUEST" ] || gh issue comment "$REQUEST" --body "$body"
+          if [ -n "$REQUEST" ]; then
+            gh label create deployment:awaiting-manual-apply -R "$GITHUB_REPOSITORY" --force --color fbca04 --description "Next: the deployment team applies it and comments /applied" >/dev/null
+            gh issue edit "$REQUEST" -R "$GITHUB_REPOSITORY" --add-label deployment:awaiting-manual-apply
+            gh issue comment "$REQUEST" -R "$GITHUB_REPOSITORY" --body "$body"
+          fi
 
   report:
     needs: deploy

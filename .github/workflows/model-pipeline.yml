@@ -26,7 +26,7 @@
 #                                           (validate/<model>-run<id>) is merged (job waiting).
 #
 # In use only when the repository variable PIPELINE_MODE is "staged"; otherwise model-intake and the deployment run as
-# before (deployment requests need staged mode). Repository variable APPLY_MODE: pipeline (default) | manual.
+# before (deployment requests need staged mode). Repository variable APPLY_MODE: AUTO (default) | MANUAL (the deployment team applies: stage-deployment).
 name: model-pipeline
 
 on:
@@ -149,7 +149,7 @@ jobs:
       commit: ${{ needs.start.outputs.commit }}
       before: ${{ needs.start.outputs.before }}
       request: ${{ needs.start.outputs.issue }}
-      apply_mode: ${{ vars.APPLY_MODE || 'pipeline' }}
+      apply_mode: ${{ vars.APPLY_MODE || 'AUTO' }}
 
   # Requests waiting for a model's validation (label deployment:waiting-validation): when a validation pull request is
   # merged, each is checked again (its intake decides: the model it names may now be validated); when one is closed

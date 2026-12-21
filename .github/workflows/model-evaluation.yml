@@ -67,7 +67,11 @@ defaults:
 
 jobs:
   select:
-    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    # After a deployment on main (push), or after the verify of a manual apply in dev (APPLY_MODE MANUAL: run name
+    # "verify dev <commit>"; the commit it verified is the one evaluated).
+    if: >-
+      github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' &&
+      (github.event.workflow_run.event == 'push' || startsWith(github.event.workflow_run.display_title, 'verify dev ')))
     runs-on: ubuntu-latest
     outputs:
       candidates: ${{ steps.pick.outputs.candidates }}
@@ -78,7 +82,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
-          fetch-depth: 2
+          fetch-depth: 0
+      - name: The commit a manual apply verified
+        if: startsWith(github.event.workflow_run.display_title, 'verify dev ')
+        env:
+          TITLE: ${{ github.event.workflow_run.display_title }}
+        run: |
+          commit=$(awk '{print $3}' <<<"$TITLE")
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No commit in '$TITLE'."; exit 1; }
+          git checkout -q "$commit"
       - name: The models to evaluate, and who asked for each
         id: pick
         env:
