@@ -38,7 +38,7 @@ LABELS = {  # stage -> (label, colour, description)
     "validated": ("onboarding:validated", "0e8a16", "Validated: available for project evaluation"),
 }
 NEXT = {
-    "approved": "The platform deploys the model for evaluation.",
+    "approved": "The model is deployed for evaluation (by the platform, or by the deployment team when apply_mode is MANUAL).",
     "deployed": "The platform evaluation runs next.",
     "evaluating": "When the evaluation passes, an evidence pull request opens for approval 2.",
     "evidence": "Model risk reviews the evidence pull request: approving it makes the model validated.",

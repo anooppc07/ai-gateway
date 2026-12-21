@@ -28,8 +28,13 @@ on:
   workflow_dispatch:
     inputs:
       candidate:
-        description: "Candidate model: the pack gateway/model-evals/<candidate>.yaml"
-        required: true
+        description: "Candidate model: the pack gateway/model-evals/<candidate>.yaml (empty with after_run)"
+        required: false
+        default: ""
+      after_run:
+        description: "A model-platform-deployment run that deployed or verified (deployment-verify starts this: a run started by the workflow token doesn't trigger workflow_run); its new models are evaluated as after any deployment"
+        required: false
+        default: ""
       recheck:
         description: "Re-check only: evaluate, keep the record and record it in Foundry; no status updates and no validation pull request"
         type: boolean
@@ -58,7 +63,7 @@ permissions:
   issues: write          # onboarding status on the request issue
 
 concurrency:
-  group: model-evaluation-${{ inputs.candidate || github.event.workflow_run.head_sha }}
+  group: model-evaluation-${{ inputs.candidate || inputs.after_run || github.event.workflow_run.head_sha }}
   cancel-in-progress: false
 
 defaults:
@@ -83,11 +88,23 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: 0
-      - name: The commit a manual apply verified
-        if: startsWith(github.event.workflow_run.display_title, 'verify dev ')
+      - name: The deployment run this follows
         env:
-          TITLE: ${{ github.event.workflow_run.display_title }}
+          AFTER_RUN: ${{ inputs.after_run }}
+          WR_ID: ${{ github.event.workflow_run.id }}
+          WR_TITLE: ${{ github.event.workflow_run.display_title }}
         run: |
+          # After a deployment run: the one that triggered this (workflow_run), or the one named (after_run).
+          id="$WR_ID"; title="$WR_TITLE"
+          [ -z "$AFTER_RUN" ] || [[ "$AFTER_RUN" =~ ^[0-9]+$ ]] || { echo "::error::after_run is a run ID."; exit 1; }
+          if [ -n "$AFTER_RUN" ]; then
+            id="$AFTER_RUN"; title=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$AFTER_RUN" --jq .display_title)
+          fi
+          { echo "DEPLOY_RUN=$id"; echo "DEPLOY_TITLE=$title"; } >> "$GITHUB_ENV"
+      - name: The commit a manual apply verified
+        if: startsWith(env.DEPLOY_TITLE, 'verify dev ')
+        run: |
+          TITLE="$DEPLOY_TITLE"
           commit=$(awk '{print $3}' <<<"$TITLE")
           [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No commit in '$TITLE'."; exit 1; }
           git checkout -q "$commit"
@@ -97,10 +114,17 @@ jobs:
           CANDIDATE: ${{ inputs.candidate }}
         run: |
           echo "ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -z "$DEPLOY_RUN" ]; then
+            [ -n "$CANDIDATE" ] || { echo "::error::Give a candidate (or after_run)."; exit 1; }
             # By hand: the person who starts it is the one whose approval of the validation won't count.
             jq -cn --arg c "$CANDIDATE" --arg r "${{ github.actor }}" --arg i "${{ github.actor_id }}" \
               '[{candidate: $c, requester: $r, requester_id: $i}]' > c.json
+          elif ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DEPLOY_RUN/jobs?per_page=100" \
+                 --jq '[.jobs[] | select((.name | test("(deploy|verify) models \\(dev\\)$")) and .conclusion == "success")] | length > 0' | grep -q true; then
+            # The run only planned (apply_mode MANUAL: the deployment team applies, then a verify run follows):
+            # nothing is deployed yet, so nothing to evaluate.
+            echo '[]' > c.json
+            echo "The deployment run didn't deploy (plan only): nothing to evaluate yet." >> "$GITHUB_STEP_SUMMARY"
           else
             # After a deploy: the models whose governance.yaml this commit added, onboarded, with a pack. The intake
             # requester is the one who asked (in the test bed the approver often merges, so the merger can't be).

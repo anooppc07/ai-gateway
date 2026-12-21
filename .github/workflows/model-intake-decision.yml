@@ -99,7 +99,8 @@ jobs:
             echo "| Approved change | \`${HEAD_SHA:0:7}\` in $PR_URL |"
             echo "| Merged by | @$ACTOR, merge commit \`${MERGE_SHA:0:7}\` |"
             echo
-            echo "**Next:** the platform deploys the model in dev; projects get it after evaluation and approval. From now on this request is a record: changes go by pull request."
+            if [ "$(python3 scripts/pipeline_config.py get apply_mode)" = MANUAL ]; then who="the deployment team deploys the model in dev (hand-over below)"; else who="the platform deploys the model in dev"; fi
+            echo "**Next:** $who; projects get it after evaluation and approval. From now on this request is a record: changes go by pull request."
           } > c.md
           gh issue comment "$issue" --body-file c.md
           # The status comment that the pipeline keeps up to date from here on (deployed, evaluated, approval 2).
