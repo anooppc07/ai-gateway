@@ -109,7 +109,6 @@ jobs:
       COMMIT: ${{ inputs.commit }}
       BEFORE: ${{ inputs.before }}
       REQUEST: ${{ inputs.request }}
-      TEAM: ${{ vars.DEPLOYMENT_TEAM }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -117,6 +116,7 @@ jobs:
           fetch-depth: 0
       - name: Hand over to the deployment team
         run: |
+          TEAM=$(python3 scripts/pipeline_config.py get deployment_team)   # gateway/pipeline.yaml, as approved
           # The plan the merge ran on main (APPLY_MODE MANUAL: plan only) for this commit, when it's there.
           plan=""
           for i in 1 2 3 4 5 6; do
@@ -130,7 +130,7 @@ jobs:
           <!-- handover commit=$COMMIT before=${BEFORE:-} env=dev -->
           ### Ready for deployment by the deployment team (APPLY_MODE MANUAL)
 
-          The approved change is merged; **the pipeline hasn't applied it**. ${team:-"(Set the repository variable DEPLOYMENT_TEAM to notify the team.)"}
+          The approved change is merged; **the pipeline hasn't applied it**. ${team:-"(gateway/pipeline.yaml names no deployment team.)"}
 
           | | |
           |---|---|

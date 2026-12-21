@@ -6,7 +6,7 @@
 #   - the decision records are written, naming who applied it
 # and model-evaluation follows (a new model) as it follows a pipeline deployment.
 #
-# Who may say it's applied: repository variable DEPLOYMENT_TEAM, GitHub logins separated by commas.
+# Who may say it's applied: deployment_team in gateway/pipeline.yaml on main (changed only by a reviewed pull request).
 name: deployment-verify
 
 on:
@@ -43,13 +43,19 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REQUEST: ${{ github.event.issue.number || inputs.request }}
       WHO: ${{ github.event.comment.user.login || github.actor }}
-      TEAM: ${{ vars.DEPLOYMENT_TEAM }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          sparse-checkout: |
+            gateway/pipeline.yaml
+            scripts/pipeline_config.py
       - name: Only the deployment team says it's applied
         run: |
+          TEAM=$(python3 scripts/pipeline_config.py get deployment_team)
           if ! tr ',' '\n' <<<"${TEAM:-}" | sed 's/^ *//; s/ *$//; s/^@//' | grep -qixF "$WHO"; then
-            msg="@$WHO only the deployment team (repository variable DEPLOYMENT_TEAM) can confirm a manual apply."
-            [ -n "${TEAM:-}" ] || msg="$msg It isn't set yet: an administrator sets it to the team's GitHub logins."
+            msg="@$WHO only the deployment team (deployment_team in gateway/pipeline.yaml) can confirm a manual apply."
+            [ -n "${TEAM:-}" ] || msg="$msg It names no one yet: add the team's GitHub logins there by pull request."
             gh issue comment "$REQUEST" -R "$GITHUB_REPOSITORY" --body "$msg"
             exit 1
           fi

@@ -246,8 +246,21 @@ A new model is validated against the model it would replace before any project i
 
 **Once per hosting account**, after the platform stack has created `platform-eval`: grant its managed identity
 **Cognitive Services OpenAI User** on the account, so its evaluations can call the deployments (the pipeline identity
-can't assign roles). The principal ID is the stack's output `eval_projects`. Repository variable `EVAL_JUDGE_MODEL`
-(default `gpt-5.1`) names the judge, unless the pack sets `judge_model`.
+can't assign roles). The principal ID is the stack's output `eval_projects`. The judge is set in `gateway/lifecycle.yaml`
+(per model type, or its default), unless the pack sets `judge_model`.
+
+## Pipeline rules (gateway/pipeline.yaml)
+
+How the model pipeline runs is in `gateway/pipeline.yaml`, owned by the AI platform: changing it is a reviewed pull
+request, so who switched it and who approved it is in Git (repository variables can be changed without review).
+
+| Key | Values | Meaning |
+|---|---|---|
+| `pipeline` | `staged` \| `classic` | `staged`: the parent pipeline (model-pipeline) runs requests through intake, approval and deployment |
+| `apply_mode` | `AUTO` \| `MANUAL` | `AUTO`: the pipeline applies after the merge. `MANUAL`: merges only plan; the deployment team applies the approved commit, comments `/applied`, and the pipeline verifies (no changes left), runs the smoke test and records who applied it |
+| `deployment_team` | GitHub logins | Who may confirm a manual apply (required with `MANUAL`) |
+
+GitHub variables keep only the environments' coordinates (Azure IDs, APIM, Terraform state and records storage).
 
 ## Model retirement
 

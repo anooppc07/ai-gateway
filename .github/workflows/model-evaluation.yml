@@ -130,7 +130,6 @@ jobs:
     env:
       PACK: ${{ inputs.pack || format('gateway/model-evals/{0}.yaml', matrix.candidate) }}
       REQUEST: ${{ inputs.request }}
-      EVAL_JUDGE_MODEL: ${{ vars.EVAL_JUDGE_MODEL || 'gpt-5.1' }}
       RECORDS_STORAGE_ACCOUNT: ${{ vars.RECORDS_STORAGE_ACCOUNT }}
       RECORDS_CONTAINER: ${{ vars.RECORDS_CONTAINER }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
