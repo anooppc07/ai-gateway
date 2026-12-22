@@ -265,7 +265,7 @@ run "pii_check_without_language_account" {
     error_message = "Without LANGUAGE_ACCOUNT, pii-language-endpoint is \"none\" (agents can still use regex patterns)."
   }
   assert {
-    condition = alltrue([for s in ["{{pii-language-endpoint}}/language/:analyze-text?api-version=2025-11-01", "&quot;{{pii-language-endpoint}}&quot; == &quot;none&quot;", "<authentication-managed-identity resource=\"https://cognitiveservices.azure.com\" client-id=\"{{apim-identity-client-id}}\" />", "ignore-error=\"true\"", "Utf16CodeUnit", "loggingOptOut", "pii_detected", "pii_check_unavailable", "pii_check_too_large", "TimeSpan.FromMilliseconds(100)"] :
+    condition = alltrue([for s in ["@(\"{{pii-language-endpoint}}\" + \"/language/:analyze-text?api-version=2025-11-01\")", "&quot;{{pii-language-endpoint}}&quot; == &quot;none&quot;", "<authentication-managed-identity resource=\"https://cognitiveservices.azure.com\" client-id=\"{{apim-identity-client-id}}\" />", "ignore-error=\"true\"", "Utf16CodeUnit", "loggingOptOut", "pii_detected", "pii_check_unavailable", "pii_check_too_large", "TimeSpan.FromMilliseconds(100)"] :
     strcontains(azurerm_api_management_policy_fragment.shared["agent-pii"].value, s)])
     error_message = "agent-pii should call Language with APIM's identity (skipped when the endpoint is none), use UTF-16 offsets, opt out of service logging, time-limit each regex and answer 400/503/413."
   }
