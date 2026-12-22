@@ -35,7 +35,7 @@ run "deploys_shared_policy_fragments" {
   command = plan
 
   assert {
-    condition = alltrue([for id in ["agent-guardrails", "agent-caller", "agent-route", "project-inbound", "project-outbound", "model-api-caller", "model-api-route", "model-content-safety", "tool-caller", "tool-route"] :
+    condition = alltrue([for id in ["agent-guardrails", "agent-caller", "agent-route", "project-inbound", "project-outbound", "model-api-caller", "model-api-route", "model-content-safety", "tool-caller", "tool-route", "agent-pii", "agent-pii-outbound"] :
     contains(keys(azurerm_api_management_policy_fragment.shared), id)])
     error_message = "Every fragment the policy templates include should be deployed."
   }
@@ -242,4 +242,74 @@ run "agent_app_id_must_be_a_client_id" {
   }
 
   expect_failures = [var.agents_app_id]
+}
+
+run "all_apis_policy_forwards_and_streams_on_request" {
+  command = plan
+
+  assert {
+    condition     = strcontains(azurerm_api_management_policy.all_apis.xml_content, "stream-response") && strcontains(azurerm_api_management_policy.all_apis.xml_content, "buffer-response=\"false\"")
+    error_message = "The all-APIs policy streams (buffer-response=\"false\") for APIs that set stream-response."
+  }
+  assert {
+    condition     = length(regexall("<forward-request", azurerm_api_management_policy.all_apis.xml_content)) == 2
+    error_message = "The all-APIs policy forwards every request: a streaming forward and the default one."
+  }
+}
+
+run "pii_check_without_language_account" {
+  command = plan
+
+  assert {
+    condition     = azurerm_api_management_named_value.pii_language_endpoint.value == "none" && length(data.azurerm_cognitive_account.language) == 0
+    error_message = "Without LANGUAGE_ACCOUNT, pii-language-endpoint is \"none\" (agents can still use regex patterns)."
+  }
+  assert {
+    condition = alltrue([for s in ["{{pii-language-endpoint}}/language/:analyze-text?api-version=2025-11-01", "&quot;{{pii-language-endpoint}}&quot; == &quot;none&quot;", "<authentication-managed-identity resource=\"https://cognitiveservices.azure.com\" client-id=\"{{apim-identity-client-id}}\" />", "ignore-error=\"true\"", "Utf16CodeUnit", "loggingOptOut", "pii_detected", "pii_check_unavailable", "pii_check_too_large", "TimeSpan.FromMilliseconds(100)"] :
+    strcontains(azurerm_api_management_policy_fragment.shared["agent-pii"].value, s)])
+    error_message = "agent-pii should call Language with APIM's identity (skipped when the endpoint is none), use UTF-16 offsets, opt out of service logging, time-limit each regex and answer 400/503/413."
+  }
+  assert {
+    condition     = strcontains(azurerm_api_management_policy_fragment.shared["agent-pii"].value, "x != \"all\"") && strcontains(azurerm_api_management_policy_fragment.shared["agent-pii"].value, "x != &quot;none&quot;")
+    error_message = "agent-pii should read pii-categories \"all\" as no category filter and pii-exclude \"none\" as no exclusions (the agent pipeline's values when an agent lists none)."
+  }
+  assert {
+    condition     = strcontains(azurerm_api_management_policy_fragment.shared["agent-pii-outbound"].value, "x-pii-detected") && strcontains(azurerm_api_management_policy_fragment.shared["agent-pii-outbound"].value, "x-pii-check")
+    error_message = "agent-pii-outbound should report the check in response headers."
+  }
+}
+
+run "pii_check_with_language_account" {
+  command = plan
+
+  variables {
+    language_account        = "lang-tst-3471ad"
+    language_resource_group = "az-rg-tst-model-npr-01"
+  }
+
+  override_data {
+    target = data.azurerm_cognitive_account.language[0]
+    values = { kind = "TextAnalytics", endpoint = "https://lang-tst-3471ad.cognitiveservices.azure.com/" }
+  }
+
+  assert {
+    condition     = azurerm_api_management_named_value.pii_language_endpoint.value == "https://lang-tst-3471ad.cognitiveservices.azure.com"
+    error_message = "pii-language-endpoint should be the Language account's endpoint without the trailing slash."
+  }
+}
+
+run "pii_language_account_must_be_language" {
+  command = plan
+
+  variables {
+    language_account        = "cs-tst-3471ad"
+    language_resource_group = "az-rg-tst-model-npr-01"
+  }
+
+  override_data {
+    target = data.azurerm_cognitive_account.language[0]
+    values = { kind = "ContentSafety", endpoint = "https://cs-tst-3471ad.cognitiveservices.azure.com/" }
+  }
+
+  expect_failures = [data.azurerm_cognitive_account.language]
 }

@@ -1,0 +1,11 @@
+<fragment>
+  <!-- Outbound of every agent operation (agent-deployment templates/agent-operation-policy.xml): the agent-pii result
+       as response headers, when the check ran. x-pii-detected: categories and counts found in the caller's text
+       ("Email:1,THMobile:2" or "none"), never the values; x-pii-check: how far the check got. -->
+  <choose>
+    <when condition="@(context.Variables.ContainsKey(&quot;pii-detected&quot;))">
+      <set-header name="x-pii-detected" exists-action="override"><value>@(context.Variables.GetValueOrDefault&lt;string&gt;("pii-detected"))</value></set-header>
+      <set-header name="x-pii-check" exists-action="override"><value>@(context.Variables.GetValueOrDefault&lt;string&gt;("pii-check"))</value></set-header>
+    </when>
+  </choose>
+</fragment>

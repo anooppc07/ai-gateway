@@ -22,3 +22,19 @@ data "azurerm_cognitive_account" "content_safety" {
     }
   }
 }
+
+# Azure AI Language account for the agent-pii fragment (optional: GitHub variables LANGUAGE_ACCOUNT and
+# LANGUAGE_RESOURCE_GROUP). Its owner grants the APIM managed identity "Cognitive Services User" on it
+# (gateway/test-setup/5-language-pii.sh).
+data "azurerm_cognitive_account" "language" {
+  count               = local.language_set ? 1 : 0
+  name                = var.language_account
+  resource_group_name = var.language_resource_group
+
+  lifecycle {
+    postcondition {
+      condition     = self.kind == "TextAnalytics"
+      error_message = "LANGUAGE_ACCOUNT must be an Azure AI Language account (kind TextAnalytics)."
+    }
+  }
+}
