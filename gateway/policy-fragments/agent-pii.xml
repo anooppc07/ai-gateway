@@ -123,7 +123,9 @@
     return (string)prep[&quot;state&quot;] == &quot;ready&quot; &amp;&amp; ((JArray)prep[&quot;chunks&quot;]).Count &gt; 0;
 }">
           <send-request mode="new" response-variable-name="pii-language-response" timeout="10" ignore-error="true">
-            <set-url>{{pii-language-endpoint}}/language/:analyze-text?api-version=2025-11-01</set-url>
+            <!-- An expression, not a literal: APIM checks a literal set-url is an absolute URL when the fragment is saved,
+                 and in an environment without a Language account the named value is "none" (the call is skipped above). -->
+            <set-url>@("{{pii-language-endpoint}}" + "/language/:analyze-text?api-version=2025-11-01")</set-url>
             <set-method>POST</set-method>
             <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
             <set-body>@{
