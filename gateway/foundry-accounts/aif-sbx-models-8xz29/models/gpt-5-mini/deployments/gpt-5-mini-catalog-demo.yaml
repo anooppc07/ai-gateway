@@ -1,0 +1,5 @@
+# catalog-demo's own deployment of gpt-5-mini (request #114). The AI platform approves the capacity in the pull request.
+name: gpt-5-mini-catalog-demo
+project: catalog-demo
+sku: GlobalStandard
+capacity: 10
