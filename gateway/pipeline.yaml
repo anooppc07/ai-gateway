@@ -10,7 +10,7 @@ pipeline: staged
 # AUTO: after the approved pull request is merged, the pipeline applies with Terraform.
 # MANUAL: the pipeline never applies; merges only plan. The deployment team gets a hand-over on the request, applies
 # the approved commit with its own identity and comments /applied; the pipeline verifies (read-only) and records it.
-apply_mode: MANUAL
+apply_mode: AUTO
 
 # GitHub logins that may confirm a manual apply (/applied on the request). Required when apply_mode is MANUAL.
 deployment_team:
