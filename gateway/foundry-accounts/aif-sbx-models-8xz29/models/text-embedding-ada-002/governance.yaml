@@ -8,7 +8,25 @@ sponsor: Jane Roe
 intake_issue: 109
 requested_by: anooppc07
 lifecycle:
-  state: onboarded
+  state: validated
+  evaluation:
+    verdict: pass
+    pack: gateway/model-evals/text-embedding-ada-002.yaml v1
+    baseline: text-embedding-3-small
+    baseline_role: reference
+    dataset_sha256: 9616d80de3f4a79d446bbec5fe3642eaa01083dccdffda39ef4b74160dbedb4c
+    queries: 12
+    judge: null
+    judge_version: null
+    run: https://github.com/anooppc07/ai-gateway/actions/runs/51237276134
+    record: dev/evaluations/text-embedding-ada-002/20261223T032548Z-run51237276134.json
+    at: '2026-12-23T03:25:48+00:00'
+  rollback_target: null
+  monitoring:
+    baseline_record: dev/evaluations/text-embedding-ada-002/20261223T032548Z-run51237276134.json
+    pack: gateway/model-evals/text-embedding-ada-002.yaml v1
+    recheck: scheduled re-evaluation with the same pack, compared with baseline_record;
+      a drop beyond the pack's margin opens an issue
 requesting_projects:
 - models-demo
 source: platform
