@@ -1,0 +1,14 @@
+# Governance record of gpt-5-nano, from intake request #116. Owned by model risk (CODEOWNERS): changed
+# only by a reviewed pull request. The requester can't approve it (check separation-of-duties).
+tier: 3
+tier_record: AICOE-0001
+aiia: AICOE-0001
+affects_people: false
+sponsor: Jane Roe
+intake_issue: 116
+requested_by: anooppc07
+lifecycle:
+  state: onboarded
+requesting_projects:
+- catalog-demo
+source: platform
