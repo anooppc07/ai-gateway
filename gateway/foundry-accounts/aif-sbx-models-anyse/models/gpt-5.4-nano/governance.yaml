@@ -5,7 +5,7 @@ tier_record: AICOE-2026-052
 aiia: AIIA-0201
 affects_people: false
 sponsor: Retail banking
-intake_issue: 22
+intake_issue: null                          # test branch: no status comments on the real request
 requested_by: anooppc07
 lifecycle:
   state: validated

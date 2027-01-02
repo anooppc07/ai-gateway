@@ -1,3 +1,0 @@
-# Smoke tests run after deployment.
-- embed: hello world
-  expect_dimensions: 1536

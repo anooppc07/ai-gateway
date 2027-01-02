@@ -1,0 +1,7 @@
+# TEST BRANCH ONLY, never merged: the models account of the sandbox in the Visual Studio subscription. It stands in for the dev stage
+# while the original subscription is disabled. The folder name is the Azure resource name.
+environment: dev
+subscription_id: 79fb3b3f-0bc7-4bd5-92f9-50083ca69d3d
+resource_group: rg-ai-gateway-sandbox
+region: eastus2
+formats: [OpenAI]
